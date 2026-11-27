@@ -1,0 +1,141 @@
+# Recipe: Qwen3.8-27B-NVFP4 + built-in MTP head (four-node cluster, TP=4)
+#
+# TP=4 sibling of recipes/fulton/qwen3.8-27b-nvfp4/qwen3.8-27b-nvfp4-2x-mtp.yaml.
+# The ONLY differences from that file are `name:`, `tensor_parallel: 4` and the
+# node-count wording below; every flag, default and env assignment is identical
+# -- including the absence of a draft_tensor_parallel_size, because the MTP head
+# is part of the target checkpoint and shards with it. Read
+# qwen3.8-27b-nvfp4-4x.yaml for the target-side rationale (instanttensor vs the
+# Qwen4Exp-only b12x loader, no --attention-backend with --block-size 16, no
+# --mamba-cache-dtype, the image pin) and the 2x MTP file for the head layout,
+# the acceptance numbers, the num_speculative_tokens > 1 head-reuse warning and
+# the greedy-vs-card caveat; all apply verbatim here.
+#
+# The head ships in the target checkpoint: exactly 15 `mtp.*` tensors out of
+# 2194 in model.safetensors.index.json, with text_config.mtp_num_hidden_layers =
+# 1 and text_config.mtp_use_dedicated_embeddings = False -- one full-attention
+# layer sharing the target's embedding and LM head, no Gated DeltaNet layers.
+# Hence no drafter mount, no draft_slug / draft_hub_model, and card acceptance
+# 3.81 (SPEED-Bench qualitative) / 3.86 (throughput-32k) at draft block size 16.
+#
+# STATUS: UNVALIDATED. Never booted on the fleet; first-boot check pending
+# (the acceptance length is the whole point of this arm).
+
+recipe_version: "1"
+name: Qwen3.8-27B-NVFP4 + MTP head (4x)
+description: vLLM serving the ModelOpt NVFP4 (mixed-precision) Qwen3.8-27B-NVFP4 checkpoint with speculative decoding from the checkpoint's own built-in MTP head, TP=4 across four DGX Spark nodes
+
+model: RedHatAI/Qwen3.8-27B-NVFP4
+container: vllm-node-b12x
+image_id: sha256:c34501ebfa793ce49408a72e559e70b765fd1e28e1f6012370a744635340cc02
+
+build_args:
+  - --exp-b12x
+
+cluster_only: true
+
+# fes-weights must be the first mod: it verifies the staged weights and builds
+# the offline hub-cache shim that `vllm serve <model>` resolves against.
+mods:
+  - mods/fes-weights
+  # Keep target-index-aware tensor selection compatible with InstantTensor
+  # 0.2.2: this image's _restrict_instanttensor_to_selected_ranges still calls
+  # the removed _determine_buffer_size, so every --load-format instanttensor
+  # boot dies in it while loading the target weights.
+  - mods/instanttensor-selected-ranges
+  - mods/b12x-kernel-cache
+  # B12X_SKIP_RECLAIM is only the GATE - the patch that honours it lives in
+  # this mod, so the env var alone does nothing.
+  - mods/b12x-reclaim-gate
+  # Port the FES fork's perf.py MFU corrections into the installed vLLM tree:
+  # modelopt_mixed per-component weight byte sizes, hybrid full/linear-attention
+  # layer accounting, and a GatedDeltaNet (GDN) FLOPs component. Without it this
+  # hybrid model bills all 64 layers as attention and drops the attention/FFN
+  # components from MFU under modelopt_mixed. FIX_MFU_METRICS below activates it.
+  - mods/fix-mfu-metrics
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 4
+  pipeline_parallel: 1
+  max_model_len: 262144
+  max_num_seqs: 16
+  max_num_batched_tokens: 4096
+  gpu_memory_utilization: 0.75
+  num_speculative_tokens: 4
+
+# Qwen3.5 hybrid (Gated DeltaNet + full attention) on the b12x stack.
+# Same block as recipes/qwen3.8-27b-coder390-4x.yaml.
+env:
+  FES_WEIGHTS_SLUG: "qwen3.8-27b-nvfp4"
+  CUTE_DSL_ARCH: "sm_121a"
+  SAFETENSORS_FAST_GPU: "1"
+  VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+  VLLM_SSM_CONV_STATE_LAYOUT: "DS"
+  VLLM_USE_AOT_COMPILE: "1"
+  # This arm stays on the V2 model runner, unlike the external-drafter arms.
+  # config/vllm.py::_get_v2_model_runner_unsupported_features lists ngram,
+  # ngram_gpu, draft_model, suffix, medusa, mlp_speculator and custom_class as
+  # speculative methods V2 does not support; mtp is not among them, so the
+  # plain arm's "1" is still a valid pin here. The draft_model arms have to drop
+  # to "0" because draft_model IS on that list and vLLM honours this variable
+  # before consulting it.
+  VLLM_USE_V2_MODEL_RUNNER: "1"
+  VLLM_ENABLE_ROCE_ALLREDUCE: "1"
+  VLLM_ROCE_ALLREDUCE_MAX_SIZE: "2MB"
+  # b12x _reclaim_programs runs an unguarded O(exponential) retained-owner walk
+  # plus an eager gc.collect() that spins at 100% CPU (GIL held) after graph
+  # capture, wedging determine_available_memory -> the EngineCore collective
+  # never returns and the ranks hang. Same flag the NVFP4 MiMo recipe carries;
+  # skipping only leaves WeakValueDictionary-backed cache entries.
+  B12X_SKIP_RECLAIM: "1"
+  # Persist the torch inductor Triton autotuner cache outside /tmp so
+  # b12x-kcache archives it (roots.txt entry "torchinductor"); otherwise it
+  # is ephemeral and every boot re-compiles the Triton kernels.
+  TORCHINDUCTOR_CACHE_DIR: "/root/.cache/torchinductor"
+  # Activate mods/fix-mfu-metrics via the container environment.
+  FIX_MFU_METRICS: "1"
+
+# --gdn-prefill-backend cutedsl: never engages on DGX Spark. The in-tree
+# CuteDSL GDN prefill kernel is gated to datacenter Blackwell (SM10.x) with
+# head_k_dim 128; on SM121a vLLM logs "GDN prefill backend 'cutedsl' is
+# selected but cannot use this kernel on the current platform. Falling back
+# to Triton/FLA." So the measured prefill path for this arm is Triton/FLA.
+# b12x is the native SM12x option and its gate passes for this checkpoint
+# (128-wide K/V heads, V:K = 48:16, BF16), but selecting it also switches the
+# GDN decode kernel, so that is a separate A/B arm, not a silent change here.
+# This note sits above command: because the command block is emitted verbatim
+# into the generated bash script and cannot carry comments of its own.
+command: |
+  b12x-kcache exec vllm serve RedHatAI/Qwen3.8-27B-NVFP4 \
+    --host {host} \
+    --port {port} \
+    --trust-remote-code \
+    --tensor-parallel-size {tensor_parallel} \
+    --pipeline-parallel-size {pipeline_parallel} \
+    --mamba-cache-mode align \
+    --enable-prefix-caching \
+    --enable-chunked-prefill \
+    --async-scheduling \
+    --dtype bfloat16 \
+    --kv-cache-dtype fp8 \
+    --block-size 16 \
+    --quantization modelopt_mixed \
+    --load-format instanttensor \
+    --max-model-len {max_model_len} \
+    --max-num-seqs {max_num_seqs} \
+    --max-num-batched-tokens {max_num_batched_tokens} \
+    --speculative-config '{{"method":"mtp","num_speculative_tokens":{num_speculative_tokens}}}' \
+    --gdn-prefill-backend cutedsl \
+    --linear-backend b12x \
+    --mm-encoder-tp-mode data \
+    --no-enable-flashinfer-autotune \
+    --compilation-config '{{"pass_config":{{"fuse_act_quant":true}}}}' \
+    --reasoning-parser qwen3 \
+    --tool-call-parser qwen3_xml \
+    --enable-auto-tool-choice \
+    --enable-mfu-metrics \
+    --kv-cache-metrics \
+    --kv-cache-metrics-sample 1.0 \
+    --gpu-memory-utilization {gpu_memory_utilization}

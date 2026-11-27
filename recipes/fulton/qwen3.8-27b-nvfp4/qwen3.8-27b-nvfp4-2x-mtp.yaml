@@ -1,0 +1,197 @@
+# Recipe: Qwen3.8-27B-NVFP4 + built-in MTP head (two-node cluster, TP=2)
+#
+# Spec-decode arm of recipes/fulton/qwen3.8-27b-nvfp4/qwen3.8-27b-nvfp4-2x.yaml.
+# Target, loader, kernel and sizing choices are identical to that file; this one
+# adds a num_speculative_tokens default and swaps in the --speculative-config
+# block below. Read the plain file first: it carries the instanttensor-vs-b12x
+# loader, no --attention-backend, no --mamba-cache-dtype and image-pin
+# rationale that apply verbatim here.
+#
+# There is NO drafter mount on this arm, and no draft_slug / draft_hub_model.
+# The drafter is the target checkpoint itself: model.safetensors.index.json at
+# /nas-1/models/qwen3.8/qwen3.8-27b-nvfp4 carries exactly 15 `mtp.*` tensors
+# out of 2194 (mtp.fc.weight and mtp.layers.0.{input_layernorm,
+# post_attention_layernorm, norm, pre_fc_norm_embedding, pre_fc_norm_hidden,
+# self_attn.{q,k,v,o}_proj, q_norm, k_norm, mlp.{gate,up,down}_proj}), and its
+# config.json declares text_config.mtp_num_hidden_layers = 1 with
+# text_config.mtp_use_dedicated_embeddings = False. So "method":"mtp" builds one
+# full-attention layer that shares the target's embedding and LM head, rather
+# than paying for a second 248,320 x 2560 tied embedding.
+#
+# Why this head matters on a hybrid target: the head has only full attention, no
+# Gated DeltaNet layers, so it is immune to the draft-side hybrid gap that
+# degrades the external Qwen3.5 drafters. The V1 draft_model proposer
+# (v1/spec_decode/llm_base_proposer.py) discovers draft layers via
+# get_layers_from_vllm_config(..., AttentionLayerBase) and has no mamba handling
+# at all, while GatedDeltaNetAttention is a MambaBase -- so on a hybrid drafter
+# qwen_gdn_linear_attn.py (~2040-2051) finds no metadata for its prefix and
+# warms up kernels and returns without writing output.
+#
+# Card acceptance for this head is 3.81 (SPEED-Bench qualitative) / 3.86
+# (throughput-32k) at draft block size 16. Against the family:
+#   Qwen3.5-4B external draft   5.58 / 5.11  -- much better, but hybrid (32
+#                             layers, full_attention_interval 4), so every
+#                             drafting step skips most of its layers on this
+#                             stack today; see the draft4b arms.
+#   Qwen3.5-0.8B external draft 3.92 / 3.60  -- does NOT beat this head, and
+#                             costs the second tied embedding this arm avoids.
+#   Llama-3.2-1B external draft 3.42 / 3.07  -- worse than this head at 1.48B
+#                             params; see the draftllama arms.
+# So this is the spec-decode arm that is actually runnable on the fleet today,
+# and it is the one every external-drafter arm should be measured against.
+#
+# num_speculative_tokens 4: one above the measured acceptance mean of 3.81, the
+# same sizing convention the Qwen3.5-4B arm uses (6 against its measured 5.58).
+# First thing to sweep on first boot, 1..4, with k=1 the honest baseline. Units
+# matter when comparing with the card: the proposer runs the head
+# num_speculative_tokens times and the target then samples num_speculative_tokens
+# + 1 tokens per request, so the card's 3.81 / 3.86 are block 16, i.e.
+# num_speculative_tokens 15, not 4.
+#
+# Expect a warning line at any k > 1. config/speculative.py:1500-1509 logs
+# "Enabling num_speculative_tokens > 1 will run multiple times of forward on
+# same MTP layer, which may result in lower acceptance rate" for every MTP
+# model_type outside (step3p5_mtp, inkling_mtp), and this checkpoint declares
+# text_config.mtp_num_hidden_layers = 1 - so k > 1 replays the single head. It
+# is expected, not a defect, and it is the reason not to chase the card's
+# block-16 number on this arm: the head is one layer, the external drafters are
+# 16-32.
+#
+# Acceptance-length adaptation exists in this build (adaptive_speculative_tokens_window
+# with adaptive_speculative_tokens_initial, or a num_speculative_tokens_per_batch_size
+# schedule of [[lo, hi, k], ...], driving the V1 scheduler's
+# BatchSizeAcceptanceLengthController) and would replace the sweep. It is
+# unsupported for ngram/ngram_gpu/suffix/custom_class and auto-disabled when data
+# parallelism exceeds 1; unlike the draft_model arms, this one runs the V2 runner,
+# so the PIECEWISE CUDA-graph downgrade that dynamic speculative decoding forces
+# on V1 does not apply here. Left unset so the arm stays comparable with the
+# plain file.
+#
+# draft_sample_method is deliberately left at vLLM's default ("greedy",
+# config/speculative.py:612; only watermarking forces "probabilistic"). The
+# acceptance figures above were measured for the whole NVIDIA family under the
+# target's serving policy (temperature 1.0, top-k 20, top-p 0.95), so greedy
+# acceptance here may differ from 3.81 / 3.86 -- comparing those two numbers is
+# the first thing to do on first boot, before any throughput reading.
+#
+# STATUS: UNVALIDATED. Never booted on the fleet; first-boot check pending
+# (the acceptance length is the whole point of this arm).
+
+recipe_version: "1"
+name: Qwen3.8-27B-NVFP4 + MTP head (2x)
+description: vLLM serving the ModelOpt NVFP4 (mixed-precision) Qwen3.8-27B-NVFP4 checkpoint with speculative decoding from the checkpoint's own built-in MTP head, TP=2 across two DGX Spark nodes
+
+model: RedHatAI/Qwen3.8-27B-NVFP4
+container: vllm-node-b12x
+image_id: sha256:c34501ebfa793ce49408a72e559e70b765fd1e28e1f6012370a744635340cc02
+
+build_args:
+  - --exp-b12x
+
+cluster_only: true
+
+# fes-weights must be the first mod: it verifies the staged weights and builds
+# the offline hub-cache shim that `vllm serve <model>` resolves against.
+mods:
+  - mods/fes-weights
+  # Keep target-index-aware tensor selection compatible with InstantTensor
+  # 0.2.2: this image's _restrict_instanttensor_to_selected_ranges still calls
+  # the removed _determine_buffer_size, so every --load-format instanttensor
+  # boot dies in it while loading the target weights.
+  - mods/instanttensor-selected-ranges
+  - mods/b12x-kernel-cache
+  # B12X_SKIP_RECLAIM is only the GATE - the patch that honours it lives in
+  # this mod, so the env var alone does nothing.
+  - mods/b12x-reclaim-gate
+  # Port the FES fork's perf.py MFU corrections into the installed vLLM tree:
+  # modelopt_mixed per-component weight byte sizes, hybrid full/linear-attention
+  # layer accounting, and a GatedDeltaNet (GDN) FLOPs component. Without it this
+  # hybrid model bills all 64 layers as attention and drops the attention/FFN
+  # components from MFU under modelopt_mixed. FIX_MFU_METRICS below activates it.
+  - mods/fix-mfu-metrics
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 2
+  pipeline_parallel: 1
+  max_model_len: 262144
+  max_num_seqs: 16
+  max_num_batched_tokens: 4096
+  gpu_memory_utilization: 0.75
+  num_speculative_tokens: 4
+
+# Qwen3.5 hybrid (Gated DeltaNet + full attention) on the b12x stack.
+# Same block as recipes/qwen3.8-27b-coder390-2x.yaml.
+env:
+  FES_WEIGHTS_SLUG: "qwen3.8-27b-nvfp4"
+  CUTE_DSL_ARCH: "sm_121a"
+  SAFETENSORS_FAST_GPU: "1"
+  VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+  VLLM_SSM_CONV_STATE_LAYOUT: "DS"
+  VLLM_USE_AOT_COMPILE: "1"
+  # This arm stays on the V2 model runner, unlike the external-drafter arms.
+  # config/vllm.py::_get_v2_model_runner_unsupported_features lists ngram,
+  # ngram_gpu, draft_model, suffix, medusa, mlp_speculator and custom_class as
+  # speculative methods V2 does not support; mtp is not among them, so the
+  # plain arm's "1" is still a valid pin here. The draft_model arms have to drop
+  # to "0" because draft_model IS on that list and vLLM honours this variable
+  # before consulting it.
+  VLLM_USE_V2_MODEL_RUNNER: "1"
+  VLLM_ENABLE_ROCE_ALLREDUCE: "1"
+  VLLM_ROCE_ALLREDUCE_MAX_SIZE: "2MB"
+  # b12x _reclaim_programs runs an unguarded O(exponential) retained-owner walk
+  # plus an eager gc.collect() that spins at 100% CPU (GIL held) after graph
+  # capture, wedging determine_available_memory -> the EngineCore collective
+  # never returns and the ranks hang. Same flag the NVFP4 MiMo recipe carries;
+  # skipping only leaves WeakValueDictionary-backed cache entries.
+  B12X_SKIP_RECLAIM: "1"
+  # Persist the torch inductor Triton autotuner cache outside /tmp so
+  # b12x-kcache archives it (roots.txt entry "torchinductor"); otherwise it
+  # is ephemeral and every boot re-compiles the Triton kernels.
+  TORCHINDUCTOR_CACHE_DIR: "/root/.cache/torchinductor"
+  # Activate mods/fix-mfu-metrics via the container environment.
+  FIX_MFU_METRICS: "1"
+
+# --gdn-prefill-backend cutedsl: never engages on DGX Spark. The in-tree
+# CuteDSL GDN prefill kernel is gated to datacenter Blackwell (SM10.x) with
+# head_k_dim 128; on SM121a vLLM logs "GDN prefill backend 'cutedsl' is
+# selected but cannot use this kernel on the current platform. Falling back
+# to Triton/FLA." So the measured prefill path for this arm is Triton/FLA.
+# b12x is the native SM12x option and its gate passes for this checkpoint
+# (128-wide K/V heads, V:K = 48:16, BF16), but selecting it also switches the
+# GDN decode kernel, so that is a separate A/B arm, not a silent change here.
+# This note sits above command: because the command block is emitted verbatim
+# into the generated bash script and cannot carry comments of its own.
+command: |
+  b12x-kcache exec vllm serve RedHatAI/Qwen3.8-27B-NVFP4 \
+    --host {host} \
+    --port {port} \
+    --trust-remote-code \
+    --tensor-parallel-size {tensor_parallel} \
+    --pipeline-parallel-size {pipeline_parallel} \
+    --mamba-cache-mode align \
+    --enable-prefix-caching \
+    --enable-chunked-prefill \
+    --async-scheduling \
+    --dtype bfloat16 \
+    --kv-cache-dtype fp8 \
+    --block-size 16 \
+    --quantization modelopt_mixed \
+    --load-format instanttensor \
+    --max-model-len {max_model_len} \
+    --max-num-seqs {max_num_seqs} \
+    --max-num-batched-tokens {max_num_batched_tokens} \
+    --speculative-config '{{"method":"mtp","num_speculative_tokens":{num_speculative_tokens}}}' \
+    --gdn-prefill-backend cutedsl \
+    --linear-backend b12x \
+    --mm-encoder-tp-mode data \
+    --no-enable-flashinfer-autotune \
+    --compilation-config '{{"pass_config":{{"fuse_act_quant":true}}}}' \
+    --reasoning-parser qwen3 \
+    --tool-call-parser qwen3_xml \
+    --enable-auto-tool-choice \
+    --enable-mfu-metrics \
+    --kv-cache-metrics \
+    --kv-cache-metrics-sample 1.0 \
+    --gpu-memory-utilization {gpu_memory_utilization}

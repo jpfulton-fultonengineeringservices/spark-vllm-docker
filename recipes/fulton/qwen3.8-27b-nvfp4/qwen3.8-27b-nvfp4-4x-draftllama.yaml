@@ -1,0 +1,282 @@
+# Recipe: Qwen3.8-27B-NVFP4 + Llama-3.2-1B external drafter (four-node cluster, TP=4)
+#
+# TP=4 sibling of recipes/fulton/qwen3.8-27b-nvfp4/qwen3.8-27b-nvfp4-2x-draftllama.yaml.
+# The ONLY differences from that file are `name:`, `tensor_parallel: 4`,
+# `draft_tensor_parallel_size: 4` and the node-count wording below; every flag,
+# default and env assignment is identical. Read qwen3.8-27b-nvfp4-2x.yaml for
+# the target-side rationale (instanttensor vs the Qwen4Exp-only b12x loader, no
+# --attention-backend with --block-size 16, no --mamba-cache-dtype, the image
+# pin), qwen3.8-27b-nvfp4-2x-draft4b.yaml for the V1-runner pin and the
+# hybrid-drafter gap analysis, and the 2x drafter file for the drafter
+# config.json facts and the max_model_len=131072 correctness pin; all apply
+# verbatim here.
+#
+# WHAT THIS ARM IS FOR: the regression harness for the V1 draft_model path on
+# this stack, not a production arm. This Llama drafter is the only NVIDIA
+# drafter published for this target that is made of plain full attention, so it
+# is the one draft_model can serve correctly while the hybrid Qwen3.5 drafters
+# are silently degraded (the V1 proposer in v1/spec_decode/llm_base_proposer.py
+# discovers draft layers via get_layers_from_vllm_config(...,
+# AttentionLayerBase) and has no mamba handling, while GatedDeltaNetAttention is
+# a MambaBase). If acceptance collapses here too, the V1 draft_model path itself
+# is broken on this stack rather than hybrid support being the gap.
+#
+# Drafter: /nas-1/models/qwen3.8/drafters/llama-3.2-1b-qwen3.8-27b-draft
+# (staged slug llama-3.2-1b-qwen3.8-27b-draft, hub id
+# nvidia/Llama-3.2-1B-Qwen3.8-27B-Draft) -- a FULL language model
+# (LlamaForCausalLM), 1.48B params (0.51B embedding + 0.97B transformer), pure
+# full attention over 16 layers, not a draft head, hence "method":"draft_model".
+#
+# No VLM-aware speculative settings are needed: the drafter ties its word
+# embeddings and, per the card, shares the target's tokenizer and vocabulary,
+# with its embedding and output matrices rebuilt on the target's 248,320-token
+# vocabulary. That also means the drafter carries its own 248,320-row embedding
+# pair next to the target's -- one reason this arm is not the throughput play.
+#
+# The mount is recipe-owned: `draft_slug:` makes run-recipe.py's
+# resolve_fes_draft() insert `-v <weights-root>/llama-3.2-1b-qwen3.8-27b-draft:/drafter:ro`
+# and export FES_DRAFT_ENABLED / FES_DRAFT_DIR / FES_DRAFT_HUB_MODEL /
+# FES_DRAFT_SLUG, and mods/fes-weights/run.sh verifies the mount and builds the
+# FES_DRAFT_HUB_MODEL shim on every rank. This file is the single source of
+# truth for which drafter the arm mounts; there is no host-side spec->drafter
+# map. `draft_dir:` is omitted, so the mount is the default /drafter.
+#
+# --speculative-config model: is the MOUNTED PATH (/drafter), never the hub id:
+# the drafter is a staged NAS directory and HF_HUB_OFFLINE=1 is set, so the
+# path is what the launcher guarantees present. draft_hub_model: is still
+# declared because the fes-weights shim is built from it and run-recipe.py
+# hard-exits on a malformed or missing value.
+#
+# This arm deliberately does NOT use mods/qwen35-draft-model and sets no
+# QWEN35_DRAFT_MODEL. That mod exists because vLLM rewrites *qwen3_5* draft
+# configs into MTP heads; a measured probe in the pinned image shows a `llama`
+# / LlamaForCausalLM draft config passes
+# SpeculativeConfig.get_draft_hf_overrides("draft_model", {}) unchanged (it
+# returns model_type "llama" and architectures ["LlamaForCausalLM"]), because
+# the MTP normalization rewrite only fires for qwen3_5 model types. There is
+# nothing here for that mod to inhibit.
+#
+# mods/instanttensor-hybrid-draft-loader IS used with
+# INSTANTTENSOR_DRAFT_LOADER=safetensors: the target stays on InstantTensor and
+# only the drafter loads lazily from safetensors. `auto` would not switch this
+# draft, because auto only rewrites drafts that share the target's model path
+# and revision, and /drafter is neither.
+#
+# draft_sample_method "probabilistic": the card measures this drafter sampling
+# under the target's serving policy (temperature 1.0, top-k 20, top-p 0.95);
+# vLLM's SpeculativeConfig default is "greedy", which changes the acceptance
+# distribution the drafter was measured against.
+# Setting it is necessary but not sufficient to reproduce the card: the
+# checkpoint ships no sampling policy at all (its generation_config.json carries
+# only _from_model_config, eos/pad ids, transformers_version and use_cache), so
+# temperature 1.0 / top-k 20 / top-p 0.95 has to arrive on the REQUEST. Traffic
+# that samples otherwise reads lower than 3.42 for reasons that are not the
+# drafter's.
+#
+# num_speculative_tokens 4: measured acceptance length 3.42 at draft block size
+# 16, rounded up. draft_tensor_parallel_size tracks the target TP (4 here) so
+# the draft shards identically with the target - 32 attention heads and 8 KV
+# heads divide by 4, giving 8 and 2 per rank. Both values are the first things
+# to sweep on first boot.
+# Units, so a sweep is comparable with the card: the proposer runs the drafter
+# num_speculative_tokens times and the target then samples num_speculative_tokens
+# + 1 tokens per request, so the card's block size of 16 is num_speculative_tokens
+# 15 and this arm's 4 is block 5. Sweep k 4..15 to walk up to the card's
+# operating point.
+#
+# Adaptation is available in this build instead of hand-sweeping:
+# adaptive_speculative_tokens_window (with adaptive_speculative_tokens_initial)
+# and num_speculative_tokens_per_batch_size ([[lo, hi, k], ...]) drive the V1
+# scheduler's BatchSizeAcceptanceLengthController. They are rejected only for
+# ngram/ngram_gpu/suffix/custom_class and auto-disabled when data parallelism
+# exceeds 1; on this (V1) runner they also downgrade full CUDA graphs to
+# PIECEWISE, which is a real decode cost. Left unset so the arm stays comparable
+# with the plain file.
+#
+# This arm is expected to LOSE on throughput and is published as a correctness
+# harness anyway: 3.42 / 3.07 acceptance at block 16 is BELOW the built-in MTP
+# head's 3.81 / 3.86, and it costs 1.48B extra parameters plus that second tied
+# embedding. The head is the arm to beat -- see
+# recipes/fulton/qwen3.8-27b-nvfp4/qwen3.8-27b-nvfp4-2x-mtp.yaml and its TP=4
+# twin qwen3.8-27b-nvfp4-4x-mtp.yaml.
+#
+# WHAT THE DRAFT ACTUALLY IS, from its config.json: LlamaForCausalLM, 16
+# layers, 32 attention heads and 8 KV heads at head_dim 64, hidden 2048,
+# vocab_size 248,320, tie_word_embeddings true. So it is a Llama trunk with its
+# embedding and output matrices rebuilt on the TARGET's vocabulary (card:
+# "sharing the target's tokenizer and vocabulary", "Its embedding and output
+# matrices were rebuilt against the Qwen3.8-27B vocabulary"), which is what
+# makes it 1.48B instead of stock-1B and what lets rejection sampling compare
+# draft and target logits at all - its eos/pad ids are the target's
+# 248046/248044, not Llama's. Two consequences for this file: draft TP=4 is
+# legal (32 and 8 are both divisible by 4), and its rope is llama3-style
+# long-context scaling baked into the config (rope_type llama3, factor 32,
+# original_max_position_embeddings 8192, theta 5e5), which is how a base
+# trained at 8K addresses the 131072 pinned below.
+#
+# Why top-k 20 in the request policy is not arbitrary: the card states that
+# responses were synthesized by the target and that, for every response, the
+# target's top-20 output distribution under its serving policy (temperature
+# 1.0, top-k 20, top-p 0.95) was recorded and used as the training signal. The
+# drafter was fit to that distribution, so a request policy that is not that
+# policy degrades acceptance structurally rather than measurably.
+#
+# max_model_len is pinned to 131072 - the drafter's own context (card: "Context
+# length up to 128K") and not the target's 262144 - and that is a correctness pin,
+# not a preference. method=draft_model gets no positional fix-up:
+# SpeculativeConfig._maybe_override_draft_max_position_embeddings is called only
+# for eagle/eagle3 (config/speculative.py:1520; the draft_model branch at :1511
+# is a bare pass), so at 262144 the drafter's rotary cos_sin_cache stays sized
+# from its own max_position_embeddings=131072 while the proposer feeds it
+# positions up to the target's length - the undersized-rotary-cache class vLLM
+# fixed for EAGLE in #48894 and still open for draft_model. The draft's own
+# max_model_len is separately clamped to min(draft, target) with an "Overriding
+# draft model max model len" log line. Long-context readings from this arm are
+# out-of-distribution by construction anyway: the family corpus is prompts
+# sampled from Nemotron-Post-Training-Dataset-v2 with anything longer than
+# 3,072 tokens dropped and responses synthesized at 12,288-token sequences, so
+# even the card's own throughput-32k column (high_entropy 2.54 for this draft)
+# is an extrapolation. Rejection sampling keeps the OUTPUT distribution exact at
+# those lengths regardless; only the acceptance rate is OOD.
+#
+# STATUS: BLOCKED on staging the drafter. It is a gated download -- a Llama 3.2
+# Community License base redistributed under the NVIDIA Open Model Agreement --
+# and it is NOT under /nas-1/models/qwen3.8/drafters/ yet (only the qwen3.5-4b
+# and qwen3.5-0.8b drafts are), so mods/fes-weights will fail closed until
+# llama-3.2-1b-qwen3.8-27b-draft is staged with an accepted license. Even once
+# staged it must beat the MTP arm on measured throughput to earn fleet time.
+
+recipe_version: "1"
+name: Qwen3.8-27B-NVFP4 + Llama-3.2-1B draft (4x)
+description: vLLM serving the ModelOpt NVFP4 Qwen3.8-27B-NVFP4 checkpoint with the external Llama-3.2-1B full-LM drafter at /drafter, TP=4 across four DGX Spark nodes
+
+model: RedHatAI/Qwen3.8-27B-NVFP4
+draft_slug: llama-3.2-1b-qwen3.8-27b-draft
+draft_hub_model: nvidia/Llama-3.2-1B-Qwen3.8-27B-Draft
+container: vllm-node-b12x
+image_id: sha256:c34501ebfa793ce49408a72e559e70b765fd1e28e1f6012370a744635340cc02
+
+build_args:
+  - --exp-b12x
+
+cluster_only: true
+
+# fes-weights must be the first mod: it verifies the staged weights and builds
+# the offline hub-cache shim that `vllm serve <model>` resolves against, and it
+# is the same mod that verifies the read-only drafter mount.
+mods:
+  - mods/fes-weights
+  # Keep target-index-aware tensor selection compatible with InstantTensor
+  # 0.2.2: this image's _restrict_instanttensor_to_selected_ranges still calls
+  # the removed _determine_buffer_size, so every --load-format instanttensor
+  # boot dies in it while loading the target weights.
+  - mods/instanttensor-selected-ranges
+  # Target stays on InstantTensor; this mod switches ONLY the speculative draft
+  # to lazy safetensors (INSTANTTENSOR_DRAFT_LOADER below). The draft4b arms
+  # also carry mods/qwen35-draft-model in front of it; this arm needs neither,
+  # because a llama draft config is never rewritten into an MTP head.
+  - mods/instanttensor-hybrid-draft-loader
+  - mods/b12x-kernel-cache
+  # B12X_SKIP_RECLAIM is only the GATE - the patch that honours it lives in
+  # this mod, so the env var alone does nothing.
+  - mods/b12x-reclaim-gate
+  # Port the FES fork's perf.py MFU corrections into the installed vLLM tree:
+  # modelopt_mixed per-component weight byte sizes, hybrid full/linear-attention
+  # layer accounting, and a GatedDeltaNet (GDN) FLOPs component. Without it this
+  # hybrid model bills all 64 layers as attention and drops the attention/FFN
+  # components from MFU under modelopt_mixed. FIX_MFU_METRICS below activates it.
+  - mods/fix-mfu-metrics
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 4
+  pipeline_parallel: 1
+  max_model_len: 131072
+  max_num_seqs: 16
+  max_num_batched_tokens: 4096
+  gpu_memory_utilization: 0.75
+  num_speculative_tokens: 4
+  draft_tensor_parallel_size: 4
+
+# Qwen3.5 hybrid (Gated DeltaNet + full attention) on the b12x stack.
+# Same block as recipes/qwen3.8-27b-coder390-4x.yaml.
+env:
+  FES_WEIGHTS_SLUG: "qwen3.8-27b-nvfp4"
+  CUTE_DSL_ARCH: "sm_121a"
+  SAFETENSORS_FAST_GPU: "1"
+  VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+  VLLM_SSM_CONV_STATE_LAYOUT: "DS"
+  VLLM_USE_AOT_COMPILE: "1"
+  # draft_model is implemented only by the V1 model runner. vLLM lists it
+  # among the methods Model Runner V2 does not support, but it honours
+  # VLLM_USE_V2_MODEL_RUNNER before consulting that list, so pinning "1"
+  # turns the graceful fallback into a hard "Model Runner V2 does not yet
+  # support: speculative method 'draft_model'" boot failure. "0" selects the
+  # V1 runner, whose DraftModelProposer sizes itself from the draft config
+  # and does not share the target's embedding or LM head - both required for
+  # a standalone drafter. Cost: V1 has no request-boundary recurrent
+  # checkpoints (use_request_boundary_checkpoints is V2-only), so hybrid
+  # prefix caching behaves differently from the no-draft arms; compare like
+  # for like.
+  VLLM_USE_V2_MODEL_RUNNER: "0"
+  VLLM_ENABLE_ROCE_ALLREDUCE: "1"
+  VLLM_ROCE_ALLREDUCE_MAX_SIZE: "2MB"
+  # b12x _reclaim_programs runs an unguarded O(exponential) retained-owner walk
+  # plus an eager gc.collect() that spins at 100% CPU (GIL held) after graph
+  # capture, wedging determine_available_memory -> the EngineCore collective
+  # never returns and the ranks hang. Same flag the NVFP4 MiMo recipe carries;
+  # skipping only leaves WeakValueDictionary-backed cache entries.
+  B12X_SKIP_RECLAIM: "1"
+  # Persist the torch inductor Triton autotuner cache outside /tmp so
+  # b12x-kcache archives it (roots.txt entry "torchinductor"); otherwise it
+  # is ephemeral and every boot re-compiles the Triton kernels.
+  TORCHINDUCTOR_CACHE_DIR: "/root/.cache/torchinductor"
+  # Activate mods/fix-mfu-metrics via the container environment.
+  FIX_MFU_METRICS: "1"
+  # Activate mods/instanttensor-hybrid-draft-loader in safetensors mode:
+  # auto only switches same-path drafts and /drafter is not the target path.
+  INSTANTTENSOR_DRAFT_LOADER: "safetensors"
+
+# --gdn-prefill-backend cutedsl: never engages on DGX Spark. The in-tree
+# CuteDSL GDN prefill kernel is gated to datacenter Blackwell (SM10.x) with
+# head_k_dim 128; on SM121a vLLM logs "GDN prefill backend 'cutedsl' is
+# selected but cannot use this kernel on the current platform. Falling back
+# to Triton/FLA." So the measured prefill path for this arm is Triton/FLA.
+# b12x is the native SM12x option and its gate passes for this checkpoint
+# (128-wide K/V heads, V:K = 48:16, BF16), but selecting it also switches the
+# GDN decode kernel, so that is a separate A/B arm, not a silent change here.
+# This note sits above command: because the command block is emitted verbatim
+# into the generated bash script and cannot carry comments of its own.
+command: |
+  b12x-kcache exec vllm serve RedHatAI/Qwen3.8-27B-NVFP4 \
+    --host {host} \
+    --port {port} \
+    --trust-remote-code \
+    --tensor-parallel-size {tensor_parallel} \
+    --pipeline-parallel-size {pipeline_parallel} \
+    --mamba-cache-mode align \
+    --enable-prefix-caching \
+    --enable-chunked-prefill \
+    --async-scheduling \
+    --dtype bfloat16 \
+    --kv-cache-dtype fp8 \
+    --block-size 16 \
+    --quantization modelopt_mixed \
+    --load-format instanttensor \
+    --max-model-len {max_model_len} \
+    --max-num-seqs {max_num_seqs} \
+    --max-num-batched-tokens {max_num_batched_tokens} \
+    --speculative-config '{{"method":"draft_model","model":"/drafter","num_speculative_tokens":{num_speculative_tokens},"draft_tensor_parallel_size":{draft_tensor_parallel_size},"draft_sample_method":"probabilistic"}}' \
+    --gdn-prefill-backend cutedsl \
+    --linear-backend b12x \
+    --mm-encoder-tp-mode data \
+    --no-enable-flashinfer-autotune \
+    --compilation-config '{{"pass_config":{{"fuse_act_quant":true}}}}' \
+    --reasoning-parser qwen3 \
+    --tool-call-parser qwen3_xml \
+    --enable-auto-tool-choice \
+    --enable-mfu-metrics \
+    --kv-cache-metrics \
+    --kv-cache-metrics-sample 1.0 \
+    --gpu-memory-utilization {gpu_memory_utilization}

@@ -172,6 +172,16 @@ env:
   # Activate mods/fix-mfu-metrics via the container environment.
   FIX_MFU_METRICS: "1"
 
+# --gdn-prefill-backend cutedsl: never engages on DGX Spark. The in-tree
+# CuteDSL GDN prefill kernel is gated to datacenter Blackwell (SM10.x) with
+# head_k_dim 128; on SM121a vLLM logs "GDN prefill backend 'cutedsl' is
+# selected but cannot use this kernel on the current platform. Falling back
+# to Triton/FLA." So the measured prefill path for this arm is Triton/FLA.
+# b12x is the native SM12x option and its gate passes for this checkpoint
+# (128-wide K/V heads, V:K = 48:16, BF16), but selecting it also switches the
+# GDN decode kernel, so that is a separate A/B arm, not a silent change here.
+# This note sits above command: because the command block is emitted verbatim
+# into the generated bash script and cannot carry comments of its own.
 command: |
   b12x-kcache exec vllm serve RedHatAI/Qwen3.8-27B-NVFP4 \
     --host {host} \
