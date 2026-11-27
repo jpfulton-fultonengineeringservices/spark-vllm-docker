@@ -16,10 +16,16 @@ description: vLLM serving Qwen3.5-397B-A17B-FP8 with b12x-kcache wrapper and Moo
 model: Qwen/Qwen3.5-397B-A17B-FP8
 container: vllm-node-b12x
 
+# build_args:
+#   - --exp-b12x
+
 # Mod required to fix ROPE syntax error
 mods:
   - mods/fes-weights
   - mods/fix-qwen3.5-autoround
+  - mods/b12x-kernel-cache
+  - mods/fes-weights
+  - mods/fix-mfu-metrics
 
 # Default settings (can be overridden via CLI)
 defaults:
@@ -40,11 +46,7 @@ env:
   VLLM_USE_FLASHINFER_MOE_FP16: 1
   VLLM_USE_FLASHINFER_SAMPLER: 0
   OMP_NUM_THREADS: 4
-  # Mooncake L2 store integration (OPT-IN)
-  # Set MOONCAKE_L2_ENABLED=1 to enable store-l2 mod and MooncakeConnector
-  MOONCAKE_L2_ENABLED: 0
-  MOONCAKE_CONFIG_PATH: "/tmp/mooncake-store.json"
-  MOONCAKE_LOCAL_BUFFER_GIB: 4
+  FIX_MFU_METRICS: "1"
 
 # The vLLM serve command template wrapped by b12x-kcache
 command: |
