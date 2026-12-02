@@ -43,16 +43,13 @@ description: vLLM serving huihui-ai/Huihui-Qwen3-VL-30B-A3B-Instruct-abliterated
 # Synthetic id: the checkpoint is not on the hub at this name; mods/fes-weights
 # presents the staged /model copy under this exact id so serve resolves offline.
 model: local-inference-lab/Qwen3-VL-30B-A3B-Instruct-Abliterated
-container: vllm-node-b12x
-
-build_args:
-  - --exp-b12x
+container: vllm-node
 
 solo_only: true
 
 mods:
   - mods/fes-weights
-  - mods/b12x-kernel-cache
+  - mods/fix-mfu-metrics
 
 defaults:
   port: 8000
@@ -79,9 +76,10 @@ env:
   VLLM_USE_V2_MODEL_RUNNER: "1"
   # Persist torch inductor cache outside /tmp so b12x-kcache archives it.
   TORCHINDUCTOR_CACHE_DIR: "/root/.cache/torchinductor"
+  FIX_MFU_METRICS: "1"
 
 command: |
-  b12x-kcache exec vllm serve local-inference-lab/Qwen3-VL-30B-A3B-Instruct-Abliterated \
+  vllm serve local-inference-lab/Qwen3-VL-30B-A3B-Instruct-Abliterated \
     --host {host} \
     --port {port} \
     --trust-remote-code \
@@ -93,7 +91,8 @@ command: |
     --dtype bfloat16 \
     --kv-cache-dtype fp8 \
     --block-size {block_size} \
-    --load-format b12x \
+    --load-format instanttensor \
+    --attention-backend flashinfer \
     --max-model-len {max_model_len} \
     --max-num-seqs {max_num_seqs} \
     --max-num-batched-tokens {max_num_batched_tokens} \
