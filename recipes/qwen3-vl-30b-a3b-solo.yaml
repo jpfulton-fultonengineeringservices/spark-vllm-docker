@@ -63,7 +63,7 @@ defaults:
   max_model_len: 262144
   max_num_seqs: 8
   max_num_batched_tokens: 4096
-  gpu_memory_utilization: 0.60
+  gpu_memory_utilization: 0.68
 
 # Qwen3-VL hybrid (GDN + full attention) on the b12x stack: same env block as
 # the coder390 recipes (VLLM_SSM_CONV_STATE_LAYOUT, AOT/V2 runner), minus the
@@ -93,6 +93,7 @@ command: |
     --dtype bfloat16 \
     --kv-cache-dtype fp8 \
     --block-size {block_size} \
+    --load-format b12x \
     --max-model-len {max_model_len} \
     --max-num-seqs {max_num_seqs} \
     --max-num-batched-tokens {max_num_batched_tokens} \
