@@ -42,8 +42,8 @@ defaults:
   max_model_len: 262144
   max_num_seqs: 16
   max_num_batched_tokens: 4096
-  num_speculative_tokens: 4
-  gpu_memory_utilization: 0.7
+  num_speculative_tokens: 6
+  gpu_memory_utilization: 0.8
 
 env:
   VLLM_ENABLE_ROCE_ALLREDUCE: "1"
@@ -93,6 +93,4 @@ command: |
     --compilation-config '{{"pass_config":{{"fuse_act_quant":true}}}}' \
     --gpu-memory-utilization {gpu_memory_utilization} \
     --enable-auto-tool-choice \
-    --enable-mfu-metrics \
-    --kv-cache-metrics \
-    --kv-cache-metrics-sample 1.0
+    --enable-mfu-metrics
