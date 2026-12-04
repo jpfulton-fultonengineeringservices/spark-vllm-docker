@@ -1523,6 +1523,77 @@ test_readme_minimax_cluster() {
         "${MINIMAX_CLUSTER_ARGS[@]}"
 }
 
+# Helper: one qwen4-35b-a3b-nvfp4 topology, asserted end to end.
+#
+# Regression guard for the three ways this recipe can silently degrade:
+#   * falling back to vllm-node-b12x, whose vLLM registers the Qwen4Exp* family
+#     and therefore never resolves Qwen4MoeForConditionalGeneration;
+#   * inheriting a b12x-only flag this upstream vLLM build does not define
+#     (argparse dies at launch, not at test time);
+#   * losing the staged-weights mount, which turns every rank into a 46.9 GB
+#     hub download.
+_check_qwen4_topology() {
+    local recipe_path="$1" expected_tp="$2" nodes="$3"
+
+    if [[ ! -f "$PROJECT_DIR/recipes/${recipe_path}.yaml" ]]; then
+        log_skip "${recipe_path}.yaml not found"
+        return
+    fi
+
+    log_test "README match (cluster): ${recipe_path}"
+
+    local output vllm_cmd launch_cmd served_image arg missing
+    local missing_args=()
+    output=$("$PROJECT_DIR/run-recipe.py" "$recipe_path" --config /dev/null --dry-run -n "$nodes" 2>&1)
+    vllm_cmd=$(extract_vllm_command "$output")
+    launch_cmd=$(extract_launch_cmd "$output")
+
+    # Exact -t token, so a fallback to the shared image cannot pass by prefix.
+    served_image=$(echo "$launch_cmd" | grep -oE -- '-t [^ ]+' | head -1 | awk '{print $2}')
+    if [[ "$served_image" != "$QWEN4_CONTAINER" ]]; then
+        missing_args+=("container image -t '${served_image:-none}', expected $QWEN4_CONTAINER")
+    fi
+
+    if ! echo "$vllm_cmd" | grep -qE "(--tensor-parallel-size|-tp) $expected_tp"; then
+        missing_args+=("tensor_parallel: $expected_tp")
+    fi
+
+    for arg in "${QWEN4_CLUSTER_ARGS[@]}"; do
+        if ! echo "$vllm_cmd" | grep -qF -- "$arg"; then
+            missing_args+=("$arg")
+        fi
+    done
+
+    for arg in "${QWEN4_FORBIDDEN[@]}"; do
+        if echo "$vllm_cmd" | grep -qF -- "$arg"; then
+            missing_args+=("b12x-only flag must not be present: $arg")
+        fi
+    done
+
+    if ! echo "$launch_cmd" | grep -qF -- "/model:ro"; then
+        missing_args+=("staged weights not mounted (expected ${QWEN4_STAGED_SLUG}:/model:ro)")
+    fi
+
+    if [[ ${#missing_args[@]} -eq 0 ]]; then
+        log_pass "README match (cluster): ${recipe_path} - image, TP, NVFP4 QSA args, staged weights"
+    else
+        log_fail "README match (cluster): ${recipe_path}"
+        for missing in "${missing_args[@]}"; do
+            log_verbose "  Missing/wrong: $missing"
+        done
+        log_verbose "  vLLM command: $vllm_cmd"
+        log_verbose "  Launch cmd: $launch_cmd"
+    fi
+}
+
+# Test: both qwen4-35b-a3b-nvfp4 topologies serve on the derived Qwen4 image.
+test_readme_qwen4_cluster() {
+    _check_qwen4_topology "qwen4-35b-a3b-nvfp4-2x-fulton" \
+        "$QWEN4_CLUSTER_TP" "10.0.0.1,10.0.0.2"
+    _check_qwen4_topology "4x-spark-cluster/qwen4-35b-a3b-nvfp4-fulton" \
+        "$QWEN4_4X_CLUSTER_TP" "10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4"
+}
+
 # Test: glm-4.7-flash-awq cluster mode stays at tp=1 (single GPU model)
 test_readme_glm_flash_cluster() {
     log_test "README match (cluster): glm-4.7-flash-awq stays tp=1"
@@ -1844,6 +1915,7 @@ main() {
     test_readme_gpt_oss_cluster
     test_readme_minimax_cluster
     test_readme_glm_flash_cluster
+    test_readme_qwen4_cluster
     verify_cluster_args "qwen3.8-flash-next-nvfp4-cluster" \
         "$QWEN38_FLASH_NEXT_CLUSTER_TP" \
         "${QWEN38_FLASH_NEXT_CLUSTER_ARGS[@]}"

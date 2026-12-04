@@ -1,0 +1,116 @@
+# Recipe: Qwen4-35B-A3B-NVFP4 (RadixArk ModelOpt quant, two-node cluster, NVFP4 KV cache)
+# Experts-only NVFP4 W4A4 + FP8 PLE n-gram embedding; attention, MTP and vision stay BF16.
+#
+# WHY A SEPARATE IMAGE
+# --------------------
+# The checkpoint declares `architectures: ["Qwen4MoeForConditionalGeneration"]`
+# (`model_type: qwen4_moe`). The b12x image's vLLM registers only the Qwen4Exp*
+# family, which is what serves Qwen3.8 Flash Next here, so it fails at *model
+# resolution*, upstream of anything a launch-time mod can reach. Qwen4 MoE ships
+# only in the upstream vllm/vllm-openai:qwen4 tag, so this recipe runs on
+# vllm-node-b12x-qwen4 (docker/Dockerfile.qwen4, built with
+# `./build-and-copy.sh -t vllm-node-b12x-qwen4 --qwen4-derived`). `vllm-node-b12x`
+# and every recipe depending on it are untouched; build-and-copy.sh refuses to
+# build this tag through the b12x path.
+#
+# Base is pinned to the *arm64* platform manifest of that tag
+# (sha256:d835af2c...); the amd64 manifest is what a naive pin lands on and
+# cannot exec on this aarch64 GB10 fleet (`exec format error`).
+#
+# The NVFP4 QSA KV cache rejects compute capability 12.1; mods/fix-cake-qsa-sm121
+# maps the Spark to the package's sm_120a mma.sync program and JIT-builds it for
+# compute_121a. The first start compiles the kernels into ~/.cache/flashinfer.
+#
+# WHAT THIS DELIBERATELY DOES NOT CARRY
+# -------------------------------------
+# Compared with the b12x -fulton recipes:
+#   * no `b12x-kcache exec` prefix and no mods/b12x-kernel-cache -- that mod's
+#     DEST_SITE default points at python3.12 while this image is python3.14, and
+#     its roots list covers only the b12x compile cache and torchinductor, not
+#     ~/.cache/flashinfer, so it warms nothing this recipe needs.
+#   * no --enable-mfu-metrics and no mods/fix-mfu-metrics -- that mod's anchors
+#     are b12x-fork-specific and abort with "anchor drift: quant-dict-tail
+#     (found 0, expected 1)" against this tree, which would kill the launch
+#     under `set -e`.
+#   * no --mamba-cache-mode align: the flag does not exist in this vLLM build.
+#   * no mods/use-official-vllm: the image already is official vLLM, and that mod
+#     would pull InstantTensor/SciPy that nothing here imports.
+#   * --draft_tensor_parallel_size is omitted from the speculative config, as
+#     upstream ships it.
+#
+# `model:` is the served identity (the hub shim's /model name) and mods/fes-weights
+# overlays the staged NAS weights onto that shim, so cluster-config's
+# resolve_recipe_profile maps this recipe and its 4x TP=4 sibling to the shared
+# qwen4-35b-a3b-nvfp4 LiteLLM route.
+#
+# NOTE: NOT registered in infra/cluster-config/scripts/lib/spark-launch.sh's
+# `--ray` gate; these recipes run no-Ray by construction (launch-cluster.sh
+# defaults to NO_RAY_MODE and only starts `ray start` for --ray-allowlisted
+# recipes, which these are not).
+
+recipe_version: "1"
+name: Qwen4-35B-A3B-NVFP4 (2x TP=2)
+description: >
+  vLLM serving RadixArk/Qwen4-35B-A3B-NVFP4 with NVFP4 KV cache on two DGX Sparks (vllm-node-b12x-qwen4).
+
+model: RadixArk/Qwen4-35B-A3B-NVFP4
+container: vllm-node-b12x-qwen4
+
+build_args:
+  - --qwen4-derived
+
+cluster_only: true
+
+mods:
+  - mods/fix-cake-qsa-sm121
+  - mods/fes-weights
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 2
+  pipeline_parallel: 1
+  max_model_len: 1048576
+  max_num_seqs: 16
+  max_num_batched_tokens: 8192
+  num_speculative_tokens: 3
+  gpu_memory_utilization: 0.76
+
+env:
+  # Staged-checkpoint slug (recipes/README.md "FES-staged weights"). Without it
+  # run-recipe.py resolves no slug, mods/fes-weights stays inert, and a direct
+  # launch hub-pulls 46.9 GB on every rank instead of mounting the FES copy
+  # read-only at /model and building the hub shim for `model:`. Must equal the
+  # directory staged by cluster-config's model-weights-registry.sh on every rank.
+  FES_WEIGHTS_SLUG: "qwen4-35b-a3b-nvfp4"
+  VLLM_USE_RUST_FRONTEND: "1"
+  NCCL_BUFFSIZE: "1048576"
+  NCCL_MAX_CTAS: "8"
+  SAFETENSORS_FAST_GPU: "1"
+  VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+
+# --trust-remote-code is required: the checkpoint ships custom tokenizer and
+# processor code (encoding_qwen4.py, tokenization_qwen4.py, processing_qwen4.py,
+# qwen4_detector.py) rather than tokenizer.json/vocab.json/merges.txt.
+# --disable-flashinfer-autotune and the dotted --attention-config.indexer_kv_dtype
+# form were both verified present in this build's argparse.
+command: |
+  vllm serve RadixArk/Qwen4-35B-A3B-NVFP4 \
+    --host {host} \
+    --port {port} \
+    --tensor-parallel-size {tensor_parallel} \
+    --pipeline-parallel-size {pipeline_parallel} \
+    --trust-remote-code \
+    --kv-cache-dtype nvfp4 \
+    --attention-config.indexer_kv_dtype fp8 \
+    --gpu-memory-utilization {gpu_memory_utilization} \
+    --max-model-len {max_model_len} \
+    --max-num-seqs {max_num_seqs} \
+    --max-num-batched-tokens {max_num_batched_tokens} \
+    --enable-chunked-prefill \
+    --enable-prefix-caching \
+    --disable-flashinfer-autotune \
+    --speculative-config '{{"method":"mtp","num_speculative_tokens":{num_speculative_tokens},"index_share_for_mtp_iteration":true}}' \
+    --reasoning-parser qwen4 \
+    --tool-call-parser qwen4 \
+    --enable-auto-tool-choice

@@ -88,3 +88,37 @@ QWEN38_FLASH_NEXT_CLUSTER_TP="2"
 QWEN38_FLASH_NEXT_CLUSTER_ARGS=(
     "--additional-config '{\"ple_table_memory\":\"device\"}'"
 )
+
+# ==============================================================================
+# qwen4-35b-a3b-nvfp4 (RadixArk ModelOpt NVFP4 MoE)
+# recipes/qwen4-35b-a3b-nvfp4-2x-fulton.yaml
+# recipes/4x-spark-cluster/qwen4-35b-a3b-nvfp4-fulton.yaml
+# README Reference: Qwen4-35B-A3B-NVFP4 section
+#
+# Runs on vllm-node-b12x-qwen4, NOT vllm-node-b12x: the b12x vLLM registers the
+# Qwen4Exp* family only, so the checkpoint's
+# Qwen4MoeForConditionalGeneration fails at model resolution there.
+# ==============================================================================
+QWEN4_MODEL="RadixArk/Qwen4-35B-A3B-NVFP4"
+QWEN4_CONTAINER="vllm-node-b12x-qwen4"
+QWEN4_STAGED_SLUG="qwen4-35b-a3b-nvfp4"
+QWEN4_CLUSTER_TP="2"
+QWEN4_4X_CLUSTER_TP="4"
+QWEN4_CLUSTER_ARGS=(
+    "--kv-cache-dtype nvfp4"
+    "--attention-config.indexer_kv_dtype fp8"
+    "--trust-remote-code"
+    "--reasoning-parser qwen4"
+    "--tool-call-parser qwen4"
+    "--enable-auto-tool-choice"
+)
+# Flags the b12x -fulton recipes carry but this vLLM build does not have (or that
+# belong to the b12x loader). Inheriting any of them makes the serve die at
+# argparse, so they are asserted absent rather than merely unlisted.
+QWEN4_FORBIDDEN=(
+    "--mamba-cache-mode"
+    "b12x-kcache"
+    "--enable-mfu-metrics"
+    "--load-format b12x"
+    "--linear-backend b12x"
+)

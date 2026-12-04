@@ -85,6 +85,13 @@ TORCH_INDEX_URL="$DEFAULT_TORCH_INDEX_URL"
 # patched UCX and the nixl package are cu13.3-built and image-only.
 WITH_NIXL=false
 NIXL_RUNTIME_IMAGE="ghcr.io/fulton-engineering-services/dgx-spark-wheels/nixl-runtime:24.04-cu13.3-sm121"
+# Qwen4 MoE derived image (docker/Dockerfile.qwen4). This is a separate stack on a
+# separate tag: it derives from the upstream Qwen4 MoE vLLM build, not from the
+# b12x tree, and must never be produced by the b12x source-build path. The tag is
+# overridable so a fork revision can be staged under a different name.
+QWEN4_DERIVED=false
+QWEN4_IMAGE_TAG="${QWEN4_IMAGE_TAG:-vllm-node-b12x-qwen4}"
+QWEN4_DOCKERFILE="docker/Dockerfile.qwen4"
 NETWORK_ARG=""
 WHEELS_REPO="eugr/spark-vllm-docker"
 # Local registry distribution target (node1 Rail A, trusted via /etc/docker/certs.d).
@@ -683,6 +690,7 @@ usage() {
     echo "  --cuda-train <cu130|cu133>    : CUDA/torch wheel train (default: '${DEFAULT_CUDA_TRAIN}'); cu133 uses the dgx-spark-wheels GB10 base + index and tags the image -cu133"
     echo "  --with-nixl                   : Layer the GB10 NIXL/UCX host-staging stack onto the runner (requires --cuda-train cu133)"
     echo "  --nixl-runtime-image <image>  : Override the nixl-runtime image that supplies the patched UCX (default: ${NIXL_RUNTIME_IMAGE})"
+    echo "  --qwen4-derived               : Build the Qwen4 MoE image ${QWEN4_IMAGE_TAG} from ${QWEN4_DOCKERFILE} (digest-pinned upstream base; no vLLM source build, no b12x patches)"
     echo "  --rebuild-flashinfer          : Force rebuild of FlashInfer wheels (ignore cached wheels)"
     echo "  --rebuild-vllm                : Force rebuild of vLLM wheels (ignore cached wheels)"
     echo "  --force-flashinfer-download   : Force download of upstream FlashInfer wheels (unsupported for B12X)"
@@ -748,6 +756,7 @@ while [[ "$#" -gt 0 ]]; do
             esac
             shift ;;
         --with-nixl) WITH_NIXL=true ;;
+        --qwen4-derived) QWEN4_DERIVED=true ;;
         --nixl-runtime-image)
             if [ -n "$2" ] && [[ "$2" != -* ]]; then NIXL_RUNTIME_IMAGE="$2"; shift; else
                 echo "Error: --nixl-runtime-image requires an image reference."; exit 1
@@ -939,7 +948,9 @@ fi
 
 # Apply default IMAGE_TAG based on flags if -t was not specified
 if [ "$IMAGE_TAG_SET" = false ]; then
-    if [ "$PRE_TRANSFORMERS" = true ]; then
+    if [ "$QWEN4_DERIVED" = true ]; then
+        IMAGE_TAG="$QWEN4_IMAGE_TAG"
+    elif [ "$PRE_TRANSFORMERS" = true ]; then
         IMAGE_TAG="vllm-node-tf5"
     elif [ "$EXP_MXFP4" = true ]; then
         IMAGE_TAG="vllm-node-mxfp4"
@@ -1153,6 +1164,9 @@ if [ "$FORCE_VLLM_DOWNLOAD" = true ]; then CUSTOM_BUILD_REQUESTED=true; fi
 if [ -n "$VLLM_PRS" ]; then CUSTOM_BUILD_REQUESTED=true; fi
 if [ "$APPLY_PRESET_VLLM_PRS" = true ]; then CUSTOM_BUILD_REQUESTED=true; fi
 if [ -n "$FLASHINFER_PRS" ]; then CUSTOM_BUILD_REQUESTED=true; fi
+# The derived Qwen4 image is always built locally from its own Dockerfile; it must
+# never fall through to the shared prebuilt runner.
+if [ "$QWEN4_DERIVED" = true ]; then CUSTOM_BUILD_REQUESTED=true; fi
 
 # --with-nixl layers the cu13.3 NIXL/UCX stack; it cannot ride the cu13.0 train.
 if [ "$WITH_NIXL" = true ] && [ "$CUDA_TRAIN" != "cu133" ]; then
@@ -1202,6 +1216,43 @@ fi
 USE_PREBUILT_IMAGE=false
 if [ "$NO_BUILD" = false ] && [ "$USE_WHEELS" = false ] && [ "$CUSTOM_BUILD_REQUESTED" = false ]; then
     USE_PREBUILT_IMAGE=true
+fi
+
+# Isolation guard. $QWEN4_IMAGE_TAG is not a b12x variant: it is the upstream
+# Qwen4 MoE stack, built from $QWEN4_DOCKERFILE over a digest-pinned base. Recipes,
+# CCI presets, cluster-config routes and the registry all read that tag as
+# Qwen4-capable, so building it through the b12x path would publish a vLLM that
+# cannot resolve Qwen4MoeForConditionalGeneration under a name the fleet trusts.
+# Refuse in both directions, and only when actually building: --no-build may
+# legitimately copy or publish an already-built Qwen4 image.
+if [ "$NO_BUILD" = false ]; then
+    if [ "$QWEN4_DERIVED" = true ]; then
+        # The tag may carry a suffix (--cuda-train, a local experiment name);
+        # what must never happen is a Qwen4 build landing on a b12x-readable tag.
+        case "$IMAGE_TAG" in
+            "$QWEN4_IMAGE_TAG"|"$QWEN4_IMAGE_TAG"-*) ;;
+            *)
+                echo "Error: --qwen4-derived must target '$QWEN4_IMAGE_TAG' (got '$IMAGE_TAG')."
+                echo "       The Qwen4 image is a distinct tag by design; pass -t $QWEN4_IMAGE_TAG."
+                exit 1
+                ;;
+        esac
+        for _q4_conflict in "exp-b12x:$EXP_B12X" "exp-mxfp4:$EXP_MXFP4" "with-nixl:$WITH_NIXL" "use-wheels:$USE_WHEELS"; do
+            if [ "${_q4_conflict#*:}" = true ]; then
+                echo "Error: --qwen4-derived cannot be combined with --${_q4_conflict%%:*}."
+                echo "       The derived image carries no b12x patches, wheels or overlays."
+                exit 1
+            fi
+        done
+    else
+        case "$IMAGE_TAG" in
+            "$QWEN4_IMAGE_TAG"|"$QWEN4_IMAGE_TAG"-*)
+                echo "Error: refusing to build '$IMAGE_TAG' as a b12x image; use --qwen4-derived."
+                echo "       $QWEN4_IMAGE_TAG derives from the upstream Qwen4 MoE vLLM via $QWEN4_DOCKERFILE."
+                exit 1
+                ;;
+        esac
+    fi
 fi
 
 # Handle cleanup mode
@@ -1284,6 +1335,50 @@ if [ "$NO_BUILD" = false ]; then
         fi
         PULL_END=$(date +%s)
         PREBUILT_PULL_TIME=$((PULL_END - PULL_START))
+    elif [ "$QWEN4_DERIVED" = true ]; then
+        # The base is pinned by digest inside the Dockerfile; read it back so the
+        # provenance record and the build log name the exact manifest used.
+        QWEN4_BASE_IMAGE=$(grep -m1 '^ARG BASE_IMAGE=' "$QWEN4_DOCKERFILE" | cut -d= -f2-)
+        if [ -z "$QWEN4_BASE_IMAGE" ]; then
+            echo "Error: ${QWEN4_DOCKERFILE} has no 'ARG BASE_IMAGE=' pin."
+            exit 1
+        fi
+        echo "Building the Qwen4 MoE image from ${QWEN4_DOCKERFILE} over ${QWEN4_BASE_IMAGE}..."
+
+        # Not generate_build_metadata(): that helper derives base_image by grepping
+        # 'FROM ... AS runner', which this single-stage Dockerfile does not have, and
+        # its remaining fields describe the b12x source build this path skips.
+        cat > ./build-metadata.yaml <<EOF
+build_date: $(date -u +"%Y-%m-%dT%H:%M:%SZ")
+build_script_commit: $(git rev-parse HEAD 2>/dev/null || echo "unknown")
+vllm_version: unknown
+vllm_commit: unknown
+flashinfer_commit: unknown
+gpu_arch: ${GPU_ARCH_LIST}
+base_image: ${QWEN4_BASE_IMAGE}
+build_args:
+  dockerfile: ${QWEN4_DOCKERFILE}
+  vllm_repo: "upstream vllm/vllm-openai:qwen4 (vllm#71659 build)"
+  vllm_ref: qwen4-tag-pinned
+  source_build: false
+  b12x_patches: false
+EOF
+        echo "Generated build-metadata.yaml"
+
+        # No COMMON_BUILD_FLAGS: every entry in it is a --build-arg for the b12x
+        # Dockerfile, none of which this one declares, so passing them would only
+        # emit "build-arg not consumed" warnings and suggest the image takes them.
+        QWEN4_CMD=("docker" "build" "-t" "$IMAGE_TAG" "-f" "$QWEN4_DOCKERFILE")
+        if [ -n "$NETWORK_ARG" ]; then
+            QWEN4_CMD+=("--network" "$NETWORK_ARG")
+        fi
+        QWEN4_CMD+=(".")
+
+        echo "Building image with command: ${QWEN4_CMD[*]}"
+        BUILD_START=$(date +%s)
+        "${QWEN4_CMD[@]}" || { echo "Qwen4 derived image build failed"; exit 1; }
+        BUILD_END=$(date +%s)
+        RUNNER_BUILD_TIME=$((BUILD_END - BUILD_START))
     elif [ "$EXP_MXFP4" = true ]; then
         echo "Building with experimental MXFP4 support..."
 

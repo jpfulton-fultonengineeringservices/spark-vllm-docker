@@ -114,6 +114,35 @@ Options:
   2. If autodiscovery cannot support the topology, specify nodes as instructed.
 ```
 
+### Qwen4 MoE cluster recipes
+
+[Qwen4 35B-A3B NVFP4](qwen4-35b-a3b-nvfp4-2x-fulton.yaml) (two nodes, TP=2) and
+[its four-node variant](4x-spark-cluster/qwen4-35b-a3b-nvfp4-fulton.yaml) (TP=4)
+serve `RadixArk/Qwen4-35B-A3B-NVFP4`, an MoE checkpoint whose
+`Qwen4MoeForConditionalGeneration` class and `qwen4` reasoning/tool parsers exist
+only in the upstream Qwen4 vLLM build. They therefore run on the derived
+`vllm-node-b12x-qwen4` image rather than `vllm-node-b12x`, which cannot resolve
+that architecture:
+
+```bash
+./build-and-copy.sh --qwen4-derived              # implies -t vllm-node-b12x-qwen4
+./run-recipe.sh qwen4-35b-a3b-nvfp4-2x-fulton
+./run-recipe.sh 4x-spark-cluster/qwen4-35b-a3b-nvfp4-fulton
+```
+
+The image derives from a digest-pinned `vllm/vllm-openai:qwen4` base declared in
+`docker/Dockerfile.qwen4` and carries no B12X patches, wheels, or overlays. That
+separation is enforced in both directions: `--qwen4-derived` refuses `--exp-b12x`,
+`--exp-mxfp4`, `--with-nixl`, and `--use-wheels`, and building the Qwen4 tag
+without `--qwen4-derived` is refused outright.
+
+Both recipes are `cluster_only`, stage the checkpoint through
+`env.FES_WEIGHTS_SLUG: qwen4-35b-a3b-nvfp4` (see
+[FES-staged weights](#fes-staged-weights)), and pass `--trust-remote-code`
+because the checkpoint ships custom tokenizer Python instead of
+`tokenizer.json`. KV cache runs `nvfp4` with an `fp8` QSA indexer cache
+(`--attention-config.indexer_kv_dtype fp8`), guarded by `mods/fix-cake-qsa-sm121`.
+
 ## Optional image pins
 
 `image_id: sha256:<64 lowercase hex>` opts into image-content validation before

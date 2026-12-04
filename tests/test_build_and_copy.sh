@@ -134,7 +134,7 @@ if [ "${1:-}" = "build" ]; then
                                 fi
                             fi
                             write_wheel_metadata "$dest/flashinfer_jit_cache-built.whl" \
-                                flashinfer-jit-cache 0.7.0 "${requirements[@]}"
+                                flashinfer-jit-cache 0.7.0 ${requirements[@]+"${requirements[@]}"}
                         fi
                         if [ -n "${MOCK_FLASHINFER_UNEXPECTED_WHEEL:-}" ]; then
                             write_wheel_metadata "$dest/${MOCK_FLASHINFER_UNEXPECTED_WHEEL//-/_}-built.whl" \
@@ -2022,6 +2022,108 @@ test_b12x_cache_integrity_patch() {
     pass "B12X validates cached objects and durably publishes replacement kernels"
 }
 
+# --- Qwen4 derived image -----------------------------------------------------
+#
+# vllm-node-b12x-qwen4 is the upstream Qwen4 MoE stack, not a b12x variant, so
+# these tests pin the two properties the fleet depends on: the tag is only ever
+# produced by docker/Dockerfile.qwen4 over a digest-pinned base, and the b12x
+# build paths can never publish that name.
+
+QWEN4_BASE_PIN='ARG BASE_IMAGE=vllm/vllm-openai:qwen4@sha256:d835af2c76ac370346ada7d8e8e61152fbf0a401b03f7732be3039fb49951d67'
+
+test_qwen4_derived_builds_its_own_dockerfile() {
+    setup_fixture
+    run_build --qwen4-derived || fail "--qwen4-derived run failed"
+    assert_log_contains '^docker build -t vllm-node-b12x-qwen4 -f docker/Dockerfile\.qwen4 '
+    # A derived build never touches the b12x prebuilt runner or the b12x
+    # Dockerfile's --build-arg surface.
+    assert_log_not_contains '^docker pull eugr/spark-vllm'
+    assert_log_not_contains '[-]{2}build-arg TORCH_CUDA_ARCH_LIST'
+    assert_log_not_contains '[-]f Dockerfile '
+    # The build names the digest it derived from (build-metadata.yaml is consumed
+    # by the image build and removed by the EXIT trap, so it cannot be read back).
+    assert_output_contains 'Building the Qwen4 MoE image from docker/Dockerfile\.qwen4 over vllm/vllm-openai:qwen4@sha256:d835af2c76ac370346ada7d8e8e61152fbf0a401b03f7732be3039fb49951d67'
+    pass "Qwen4 derived build uses its own Dockerfile and records the pinned base"
+}
+
+test_qwen4_derived_accepts_custom_qwen4_tag() {
+    setup_fixture
+    run_build --qwen4-derived -t vllm-node-b12x-qwen4-local || \
+        fail "--qwen4-derived with a custom Qwen4 tag failed"
+    assert_log_contains '^docker build -t vllm-node-b12x-qwen4-local -f docker/Dockerfile\.qwen4 '
+    pass "Qwen4 derived build accepts a -t that keeps the Qwen4 tag"
+}
+
+test_qwen4_derived_rejects_foreign_and_b12x_build_modes() {
+    setup_fixture
+    if run_build --qwen4-derived -t vllm-node-b12x; then
+        fail "--qwen4-derived unexpectedly built a non-Qwen4 tag"
+    fi
+    assert_output_contains 'must target .vllm-node-b12x-qwen4'
+
+    local conflict extra
+    for conflict in --exp-b12x --exp-mxfp4 --with-nixl --use-wheels; do
+        setup_fixture
+        # --with-nixl has a cu13.3 prerequisite that is checked before the Qwen4
+        # guard; satisfy it so the guard itself is what rejects the combination.
+        extra=()
+        if [ "$conflict" = "--with-nixl" ]; then
+            extra=(--cuda-train cu133)
+        fi
+        if run_build --qwen4-derived "$conflict" ${extra[@]+"${extra[@]}"}; then
+            fail "--qwen4-derived unexpectedly accepted $conflict"
+        fi
+        assert_output_contains "cannot be combined with --${conflict#--}"
+    done
+    pass "Qwen4 derived build refuses a foreign tag and every b12x build mode"
+}
+
+test_qwen4_tag_requires_derived_build() {
+    setup_fixture
+    if run_build -t vllm-node-b12x-qwen4; then
+        fail "building vllm-node-b12x-qwen4 without --qwen4-derived unexpectedly succeeded"
+    fi
+    assert_output_contains 'refusing to build .vllm-node-b12x-qwen4. as a b12x image'
+
+    # --no-build distributes an already-built Qwen4 image; later copy stages have
+    # their own prerequisites (registry trust), so only the guard is under test.
+    setup_fixture
+    run_build --no-build -t vllm-node-b12x-qwen4 -c host1 || true
+    if grep -q 'refusing to build' "$OUTPUT_LOG"; then
+        fail "the isolation guard refused --no-build for an existing Qwen4 image"
+    fi
+    pass "The Qwen4 tag cannot be produced by the b12x path but may be copied"
+}
+
+test_dockerfile_qwen4_pins_base_and_stays_minimal() {
+    local df="$PROJECT_DIR/docker/Dockerfile.qwen4"
+    # Comment lines document what was deliberately NOT ported from the b12x
+    # Dockerfile, so absence checks run against instructions only.
+    local code
+    code=$(grep -v '^[[:space:]]*#' "$df")
+
+    grep -Eq "^${QWEN4_BASE_PIN}$" "$df" || \
+        fail "docker/Dockerfile.qwen4 does not pin the base image by digest"
+    grep -Eq '^FROM \$\{BASE_IMAGE\}$' "$df" || \
+        fail "docker/Dockerfile.qwen4 does not build FROM the pinned BASE_IMAGE"
+    grep -Eq '^USER root$' "$df" || \
+        fail "docker/Dockerfile.qwen4 does not run as root (mod writes need it)"
+    printf '%s\n' "$code" | grep -Eq \
+        'apt-get install -y --no-install-recommends librdmacm1 ibverbs-utils' || \
+        fail "docker/Dockerfile.qwen4 does not add exactly the RDMA runtime packages"
+
+    local apt_lines
+    apt_lines=$(printf '%s\n' "$code" | grep -c 'apt-get install' || true)
+    [ "$apt_lines" -eq 1 ] || \
+        fail "docker/Dockerfile.qwen4 installs more than the RDMA packages ($apt_lines apt lines)"
+    for absent in 'pip install' 'rsync' 'earlyoom' 'git clone' 'patch_vllm_api_key_auth' 'b12x-kcache'; do
+        if printf '%s\n' "$code" | grep -Eq "$absent"; then
+            fail "docker/Dockerfile.qwen4 carries b12x-only content: $absent"
+        fi
+    done
+    pass "docker/Dockerfile.qwen4 pins its base digest and adds only RDMA packages"
+}
+
 test_default_uses_prebuilt
 test_tf5_uses_prebuilt_tf5_tag
 test_custom_tag_uses_prebuilt_custom_tag
@@ -2131,5 +2233,10 @@ test_b12x_moe_tuning_memory_patch
 test_b12x_tuning_batch_patch
 test_startup_heap_trim_patch
 test_b12x_cache_integrity_patch
+test_qwen4_derived_builds_its_own_dockerfile
+test_qwen4_derived_accepts_custom_qwen4_tag
+test_qwen4_derived_rejects_foreign_and_b12x_build_modes
+test_qwen4_tag_requires_derived_build
+test_dockerfile_qwen4_pins_base_and_stays_minimal
 
 echo "Passed $TESTS_PASSED build-and-copy tests."

@@ -1,0 +1,69 @@
+# syntax=docker/dockerfile:1.6
+#
+# vllm-node-b12x-qwen4 — Qwen4 MoE (RadixArk NVFP4) serving image.
+#
+# WHY THIS IMAGE EXISTS, AND WHY IT IS SEPARATE
+# ---------------------------------------------
+# RadixArk/Qwen4-35B-A3B-NVFP4 declares `architectures:
+# ["Qwen4MoeForConditionalGeneration"]` (`model_type: qwen4_moe`). The b12x
+# image's vLLM (local-inference-lab/vllm @ dev/karmic-kraken) registers only the
+# Qwen4Exp* family — Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM,
+# Qwen4ExpMTP — which is what serves Qwen3.8 Flash Next today. It has no
+# Qwen4Moe model class and no qwen4 reasoning/tool parsers, so the b12x container
+# fails this checkpoint at *model resolution*
+# ("Model architectures ['Qwen4MoeForConditionalGeneration'] are not supported").
+# That is upstream of anything a `docker exec` mod can reach, and rebasing
+# vllm#71659 onto dev/karmic-kraken (409 commits diverged, plus the fork's
+# vllm_flash_attn/deep_gemm/RCCL pins) is a research project, not a recipe.
+#
+# Qwen4Moe currently ships only in vllm#71659, published as this tag. So this
+# image derives from it and stays deliberately distinct: `vllm-node-b12x` and
+# every recipe that depends on it are untouched, and build-and-copy.sh refuses to
+# build this tag through the b12x source-build path.
+#
+# BASE IS PINNED TO THE *arm64* PLATFORM MANIFEST
+# ------------------------------------------------
+# `vllm/vllm-openai:qwen4` is a two-entry manifest list. The fleet is uniformly
+# aarch64 GB10, and the amd64 manifest — which is what a naive pin lands on —
+# cannot exec here (`exec format error`):
+#   arm64  sha256:d835af2c76ac370346ada7d8e8e61152fbf0a401b03f7732be3039fb49951d67
+#   amd64  sha256:5db74326d369be645e368454e81e0fd46e5bc0b383996254838bd776ebcd88ae  (never on this fleet)
+# Verified on a Spark before pinning: Qwen4MoeForConditionalGeneration is
+# registered, vllm.parser.qwen4 / vllm.renderers.qwen4 import, and the flashinfer
+# cake_qsa_nvfp4 anchor that mods/fix-cake-qsa-sm121 rewrites is present.
+#
+# DELIBERATELY ABSENT
+# -------------------
+# The b12x patch loop, docker/patches/qwen3.8/*, the b12x vllm-flash-attn and
+# deep_gemm wheels, and every mods/ entry — mods are applied at launch time by
+# run-recipe.py, exactly as for vllm-node-b12x. Ray is NOT installed:
+# launch-cluster.sh defaults to NO_RAY_MODE and only starts `ray start` for
+# --ray-allowlisted recipes, which these are not. docker/patch_vllm_api_key_auth.py
+# is NOT applied either: its anchor blocks describe the b12x fork's middleware
+# layout, and against this tree it aborts with "Unexpected API-key authentication
+# source layout".
+#
+# Build (on a node with the registry and certs, e.g. gx10-node1):
+#   ./build-and-copy.sh -t vllm-node-b12x-qwen4 --qwen4-derived
+
+ARG BASE_IMAGE=vllm/vllm-openai:qwen4@sha256:d835af2c76ac370346ada7d8e8e61152fbf0a401b03f7732be3039fb49951d67
+FROM ${BASE_IMAGE}
+
+# The base already runs as root (id -u == 0). Assert it rather than inherit it:
+# mods/fix-cake-qsa-sm121 rewrites files inside site-packages (cake_jit.py,
+# build.json, and deletes aot/*_sm_120a.so), so a base that dropped the user
+# would turn a working launch into a permission error deep in a mod.
+USER root
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# NCCL reaches the NVLink/Rail-B fabric through the RDMA connection manager; the
+# base carries libibverbs1 but not librdmacm1. ibverbs-utils keeps `ibv_devinfo`
+# usable in-container, which is the first thing wanted when a multi-node launch
+# stalls in NCCL init. Nothing else is added — rsync and git are unused by the
+# mods these recipes ship (mods/fes-weights only symlinks), and launch-cluster.sh
+# installs earlyoom itself when --earlyoom is requested.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,lists=0 \
+    apt-get update && \
+    apt-get install -y --no-install-recommends librdmacm1 ibverbs-utils
