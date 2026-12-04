@@ -2121,6 +2121,15 @@ test_dockerfile_qwen4_pins_base_and_stays_minimal() {
             fail "docker/Dockerfile.qwen4 carries b12x-only content: $absent"
         fi
     done
+    # BuildKit rejects unknown cache-mount keys outright - a stray `lists=0`
+    # failed the first real build with "unexpected key 'lists' in 'lists=0'"
+    # while every test here stayed green. sharing=locked is also load-bearing:
+    # it is what keeps concurrent stages from racing over apt's state.
+    local mount
+    for mount in $(printf '%s\n' "$code" | grep -o -- '--mount=[^ ]*'); do
+        printf '%s\n' "$mount" | grep -Eq '^--mount=type=cache,target=/[a-z/]+,sharing=locked$' || \
+            fail "docker/Dockerfile.qwen4 cache mount is not type=cache,target=<path>,sharing=locked: $mount"
+    done
     pass "docker/Dockerfile.qwen4 pins its base digest and adds only RDMA packages"
 }
 

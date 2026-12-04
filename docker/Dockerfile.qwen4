@@ -64,6 +64,6 @@ ENV DEBIAN_FRONTEND=noninteractive
 # mods these recipes ship (mods/fes-weights only symlinks), and launch-cluster.sh
 # installs earlyoom itself when --earlyoom is requested.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt,lists=0 \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && \
     apt-get install -y --no-install-recommends librdmacm1 ibverbs-utils
