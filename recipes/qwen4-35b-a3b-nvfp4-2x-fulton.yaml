@@ -83,7 +83,7 @@ env:
   # read-only at /model and building the hub shim for `model:`. Must equal the
   # directory staged by cluster-config's model-weights-registry.sh on every rank.
   FES_WEIGHTS_SLUG: "qwen4-35b-a3b-nvfp4"
-  VLLM_USE_RUST_FRONTEND: "1"
+  # VLLM_USE_RUST_FRONTEND: "1"
   NCCL_BUFFSIZE: "1048576"
   NCCL_MAX_CTAS: "8"
   SAFETENSORS_FAST_GPU: "1"
