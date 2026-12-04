@@ -89,11 +89,12 @@ env:
   # read-only at /model and building the hub shim for `model:`. Must equal the
   # directory staged by cluster-config's model-weights-registry.sh on every rank.
   FES_WEIGHTS_SLUG: "qwen4-35b-a3b-nvfp4"
-  VLLM_USE_RUST_FRONTEND: "1"
   NCCL_BUFFSIZE: "1048576"
   NCCL_MAX_CTAS: "8"
   SAFETENSORS_FAST_GPU: "1"
   VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+  # Rust frontend is not compatible yet with otel tracing or metrics 2026-12-04
+  # VLLM_USE_RUST_FRONTEND: "1"
 
 # --trust-remote-code is required: the checkpoint ships custom tokenizer and
 # processor code (encoding_qwen4.py, tokenization_qwen4.py, processing_qwen4.py,
