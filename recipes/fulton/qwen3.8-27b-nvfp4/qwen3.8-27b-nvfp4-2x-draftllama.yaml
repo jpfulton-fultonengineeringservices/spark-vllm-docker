@@ -162,6 +162,8 @@ cluster_only: true
 # the offline hub-cache shim that `vllm serve <model>` resolves against, and it
 # is the same mod that verifies the read-only drafter mount.
 mods:
+  # Keep nameless tool-call items from aborting Responses SSE streams (vllm#70053).
+  - mods/fix-responses-tool-call-name
   - mods/fes-weights
   # Keep target-index-aware tensor selection compatible with InstantTensor
   # 0.2.2: this image's _restrict_instanttensor_to_selected_ranges still calls
@@ -199,6 +201,7 @@ defaults:
 # Qwen3.5 hybrid (Gated DeltaNet + full attention) on the b12x stack.
 # Same block as recipes/qwen3.8-27b-coder390-2x.yaml.
 env:
+  FIX_RESPONSES_TOOL_CALL_NAME: "1"
   FES_WEIGHTS_SLUG: "qwen3.8-27b-nvfp4"
   CUTE_DSL_ARCH: "sm_121a"
   SAFETENSORS_FAST_GPU: "1"

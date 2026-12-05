@@ -159,6 +159,8 @@ build_args:
 cluster_only: true
 
 mods:
+  # Keep nameless tool-call items from aborting Responses SSE streams (vllm#70053).
+  - mods/fix-responses-tool-call-name
   - mods/b12x-kernel-cache
   - mods/fes-weights
   - mods/fix-mfu-metrics
@@ -176,6 +178,7 @@ defaults:
   num_speculative_tokens: 4
 
 env:
+  FIX_RESPONSES_TOOL_CALL_NAME: "1"
   FES_WEIGHTS_SLUG: "qwen3.8-flash-next-nvfp4-qad-nvidia"
   VLLM_ENABLE_ROCE_ALLREDUCE: "1"
   VLLM_ROCE_ALLREDUCE_MAX_SIZE: "2MB"

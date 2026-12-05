@@ -23,6 +23,7 @@ on:
       - 'mods/qwen35-draft-model/**'
       - 'mods/qwen3.8-coder390-mtp/**'
       - 'mods/qwen3.8-coder390-mrope-yarn/**'
+      - 'mods/fix-responses-tool-call-name/**'
       - 'mods/instanttensor-selected-ranges/**'
       - 'mods/memory-profile/**'
       - 'mods/b12x-kernel-cache/**'
@@ -31,6 +32,7 @@ on:
       - 'tests/test_qwen35_draft_model_mod.py'
       - 'tests/test_qwen38_coder390_mtp_sampling.py'
       - 'tests/test_qwen38_mrope_yarn_mod.py'
+      - 'tests/test_responses_tool_call_name_mod.py'
       - 'tests/test_instanttensor_selected_ranges_mod.py'
       - 'tests/test_qad_nvidia_runtime_mod.sh'
       - '.github/workflows/test-recipes.yml'
@@ -54,6 +56,7 @@ on:
       - 'mods/fix-explicit-spec-method/**'
       - 'mods/qwen35-draft-model/**'
       - 'mods/qwen3.8-coder390-mtp/**'
+      - 'mods/fix-responses-tool-call-name/**'
       - 'mods/instanttensor-selected-ranges/**'
       - 'mods/memory-profile/**'
       - 'mods/b12x-kernel-cache/**'
@@ -107,6 +110,9 @@ jobs:
 
     - name: Test Qwen3.8 MRoPE YaRN mod
       run: python3 tests/test_qwen38_mrope_yarn_mod.py
+
+    - name: Test Responses tool-call name mod
+      run: python3 tests/test_responses_tool_call_name_mod.py
 
     - name: Test InstantTensor selected-ranges compatibility mod
       run: python3 tests/test_instanttensor_selected_ranges_mod.py

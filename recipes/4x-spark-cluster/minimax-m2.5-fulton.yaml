@@ -16,9 +16,12 @@ cluster_only: true
 
 # No mods required
 mods:
+  # Keep nameless tool-call items from aborting Responses SSE streams (vllm#70053).
+  - mods/fix-responses-tool-call-name
   - mods/fes-weights
 
 env:
+  FIX_RESPONSES_TOOL_CALL_NAME: "1"
   FES_WEIGHTS_SLUG: "minimax-m2.5"
 
 # Default settings (can be overridden via CLI)

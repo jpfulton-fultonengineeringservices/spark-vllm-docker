@@ -13,6 +13,8 @@ build_args:
 cluster_only: true
 
 mods:
+  # Keep nameless tool-call items from aborting Responses SSE streams (vllm#70053).
+  - mods/fix-responses-tool-call-name
   - mods/fes-weights
   - mods/b12x-kernel-cache
   - mods/mooncake-worker
@@ -31,6 +33,7 @@ defaults:
   num_speculative_tokens: 7
 
 env:
+  FIX_RESPONSES_TOOL_CALL_NAME: "1"
   FES_WEIGHTS_SLUG: "deepseek-v4.1-flash-1017"
   VLLM_ENABLE_ROCE_ALLREDUCE: "1"
   VLLM_ROCE_ALLREDUCE_MAX_SIZE: "2MB"
