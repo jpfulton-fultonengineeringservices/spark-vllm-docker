@@ -39,9 +39,11 @@
 # drafter's 2 KV heads (replication) -- if the draft fails to load at TP4,
 # pin draft_tensor_parallel_size: 2 in THIS file.
 #
-# mods/fix-mfu-metrics: mirrored from the boot-validated MTP arm (booted
-# 2026-12-04 with this exact entry despite the MTP recipe's stale "deliberately
-# absent" comment).
+# mods/fix-mfu-metrics: DISABLED below (commented out, mirroring the 2x MTP
+# arm's afb18d6 fix). The mod's anchors are b12x-fork-specific; against this
+# image's tree the patch script aborts with "anchor drift: quant-dict-tail
+# (found 0, expected 1)" and kills the launch under set -e. MFU-accounting
+# accuracy only -- no serving or numerics effect.
 # NOTE: NOT registered in infra/cluster-config/scripts/lib/spark-launch.sh's
 # --ray gate (no-Ray by construction, like every qwen4 recipe).
 
@@ -68,7 +70,7 @@ mods:
   # dflash allowlist + block_input aux tap + QSA ring-cap fix (see mods/qwen4-dflash2/README.md).
   - mods/qwen4-dflash2
   - mods/fes-weights
-  - mods/fix-mfu-metrics
+  # - mods/fix-mfu-metrics
 
 defaults:
   port: 8000
@@ -82,7 +84,7 @@ defaults:
   gpu_memory_utilization: 0.76
 
 env:
-  FIX_MFU_METRICS: "1"
+  # FIX_MFU_METRICS: "1"
   FIX_RESPONSES_TOOL_CALL_NAME: "1"
   # Staged-checkpoint slug (recipes/README.md "FES-staged weights"); must equal
   # the directory staged by cluster-config's model-weights chain on every rank.
