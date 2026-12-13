@@ -973,6 +973,10 @@ class FesRecipeCatalogTests(unittest.TestCase):
     # _LITELLM_ROUTES by and cluster-control-infra stores in preset.recipe, so this
     # table is the coupling point: a one-sided rename turns a row red.
     #
+    # The four qwen4-35b-a3b-nvfp4-*-dflash2* rows are the DFlash2 drafter arms:
+    # same target slug as the MTP arms, plus the staged RadixArk DFlash2 draft
+    # (draft_slug/draft_hub_model) that run-recipe.py mounts at /drafter.
+    #
     # node_count is the launcher's -n arity. Every one of these recipes is
     # cluster_only and declares tensor_parallel=node_count, pipeline_parallel=1, so
     # the launch case below runs in cluster mode and cross-checks that shard count.
@@ -1036,6 +1040,34 @@ class FesRecipeCatalogTests(unittest.TestCase):
             "weights_slug": "qwen3.8-flash-next-nvfp4-qad-nvidia",
             "draft_slug": None,
             "draft_hub_model": None,
+            "node_count": 4,
+        },
+        "qwen4-35b-a3b-nvfp4-2x-dflash2-fulton": {
+            "model": "RadixArk/Qwen4-35B-A3B-NVFP4",
+            "weights_slug": "qwen4-35b-a3b-nvfp4",
+            "draft_slug": "qwen4-35b-a3b-nvfp4-dflash2",
+            "draft_hub_model": "RadixArk/Qwen4-35B-A3B-Dflash2",
+            "node_count": 2,
+        },
+        "4x-spark-cluster/qwen4-35b-a3b-nvfp4-dflash2-fulton": {
+            "model": "RadixArk/Qwen4-35B-A3B-NVFP4",
+            "weights_slug": "qwen4-35b-a3b-nvfp4",
+            "draft_slug": "qwen4-35b-a3b-nvfp4-dflash2",
+            "draft_hub_model": "RadixArk/Qwen4-35B-A3B-Dflash2",
+            "node_count": 4,
+        },
+        "qwen4-35b-a3b-nvfp4-2x-dflash2-k7-fulton": {
+            "model": "RadixArk/Qwen4-35B-A3B-NVFP4",
+            "weights_slug": "qwen4-35b-a3b-nvfp4",
+            "draft_slug": "qwen4-35b-a3b-nvfp4-dflash2",
+            "draft_hub_model": "RadixArk/Qwen4-35B-A3B-Dflash2",
+            "node_count": 2,
+        },
+        "4x-spark-cluster/qwen4-35b-a3b-nvfp4-dflash2-k7-fulton": {
+            "model": "RadixArk/Qwen4-35B-A3B-NVFP4",
+            "weights_slug": "qwen4-35b-a3b-nvfp4",
+            "draft_slug": "qwen4-35b-a3b-nvfp4-dflash2",
+            "draft_hub_model": "RadixArk/Qwen4-35B-A3B-Dflash2",
             "node_count": 4,
         },
     }

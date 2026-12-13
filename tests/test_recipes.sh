@@ -1594,6 +1594,99 @@ test_readme_qwen4_cluster() {
         "$QWEN4_4X_CLUSTER_TP" "10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4"
 }
 
+# Helper: one qwen4-35b-a3b-nvfp4 DFlash2 drafter topology, asserted end to end.
+#
+# Regression guard for the ways these arms can silently degrade:
+#   * falling back to NVFP4 KV (the MTP arm's dtype) -- dflash is only proven
+#     against FP8 KV on this image;
+#   * losing the drafter mount (every rank would hub-pull the drafter or die
+#     at /drafter);
+#   * losing the dflash speculative config (the arm would serve without
+#     speculation, silently at MTP-less throughput);
+#   * K drift between the recipe defaults and the rendered spec config.
+_check_qwen4_dflash2_topology() {
+    local recipe_path="$1" expected_tp="$2" nodes="$3" k="$4"
+
+    if [[ ! -f "$PROJECT_DIR/recipes/${recipe_path}.yaml" ]]; then
+        log_skip "${recipe_path}.yaml not found"
+        return
+    fi
+
+    log_test "README match (cluster): ${recipe_path}"
+
+    local output vllm_cmd launch_cmd served_image arg missing
+    local missing_args=()
+    output=$("$PROJECT_DIR/run-recipe.py" "$recipe_path" --config /dev/null --dry-run -n "$nodes" 2>&1)
+    vllm_cmd=$(extract_vllm_command "$output")
+    launch_cmd=$(extract_launch_cmd "$output")
+
+    # Exact -t token, so a fallback to the shared image cannot pass by prefix.
+    served_image=$(echo "$launch_cmd" | grep -oE -- '-t [^ ]+' | head -1 | awk '{print $2}')
+    if [[ "$served_image" != "$QWEN4_CONTAINER" ]]; then
+        missing_args+=("container image -t '${served_image:-none}', expected $QWEN4_CONTAINER")
+    fi
+
+    if ! echo "$vllm_cmd" | grep -qE "(--tensor-parallel-size|-tp) $expected_tp"; then
+        missing_args+=("tensor_parallel: $expected_tp")
+    fi
+
+    for arg in "${QWEN4_DFLASH2_ARGS[@]}"; do
+        if ! echo "$vllm_cmd" | grep -qF -- "$arg"; then
+            missing_args+=("missing: $arg")
+        fi
+    done
+
+    for arg in "${QWEN4_DFLASH2_FORBIDDEN[@]}"; do
+        if echo "$vllm_cmd" | grep -qF -- "$arg"; then
+            missing_args+=("forbidden flag must not be present: $arg")
+        fi
+    done
+
+    if ! echo "$vllm_cmd" | grep -qF -- "\"num_speculative_tokens\":$k"; then
+        missing_args+=("num_speculative_tokens: $k in the speculative config")
+    fi
+    if [[ "$k" == "7" ]]; then
+        if ! echo "$vllm_cmd" | grep -qF -- '"kv_cache_dtype":"bfloat16"'; then
+            missing_args+=("bfloat16 draft KV pin (K=7 arms)")
+        fi
+    else
+        if echo "$vllm_cmd" | grep -qF -- '"kv_cache_dtype":"bfloat16"'; then
+            missing_args+=("K=3 arm must not pin draft KV (engine default)")
+        fi
+    fi
+
+    if ! echo "$launch_cmd" | grep -qF -- "/drafter:ro"; then
+        missing_args+=("drafter not mounted (expected <weights-root>/qwen4-35b-a3b-nvfp4-dflash2:/drafter:ro)")
+    fi
+    if ! echo "$launch_cmd" | grep -qF -- "/model:ro"; then
+        missing_args+=("staged weights not mounted (expected ${QWEN4_STAGED_SLUG}:/model:ro)")
+    fi
+
+    if [[ ${#missing_args[@]} -eq 0 ]]; then
+        log_pass "README match (cluster): ${recipe_path} - image, TP, FP8 KV, dflash K=$k, drafter mount"
+    else
+        log_fail "README match (cluster): ${recipe_path}"
+        for missing in "${missing_args[@]}"; do
+            log_verbose "  Missing/wrong: $missing"
+        done
+        log_verbose "  vLLM command: $vllm_cmd"
+        log_verbose "  Launch cmd: $launch_cmd"
+    fi
+}
+
+# Test: all four qwen4 DFlash2 drafter topologies render the dflash spec
+# config with FP8 KV and the staged drafter mount on the derived Qwen4 image.
+test_readme_qwen4_dflash2_cluster() {
+    _check_qwen4_dflash2_topology "qwen4-35b-a3b-nvfp4-2x-dflash2-fulton" \
+        "$QWEN4_CLUSTER_TP" "10.0.0.1,10.0.0.2" 3
+    _check_qwen4_dflash2_topology "4x-spark-cluster/qwen4-35b-a3b-nvfp4-dflash2-fulton" \
+        "$QWEN4_4X_CLUSTER_TP" "10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4" 3
+    _check_qwen4_dflash2_topology "qwen4-35b-a3b-nvfp4-2x-dflash2-k7-fulton" \
+        "$QWEN4_CLUSTER_TP" "10.0.0.1,10.0.0.2" 7
+    _check_qwen4_dflash2_topology "4x-spark-cluster/qwen4-35b-a3b-nvfp4-dflash2-k7-fulton" \
+        "$QWEN4_4X_CLUSTER_TP" "10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4" 7
+}
+
 # Test: glm-4.7-flash-awq cluster mode stays at tp=1 (single GPU model)
 test_readme_glm_flash_cluster() {
     log_test "README match (cluster): glm-4.7-flash-awq stays tp=1"
@@ -1916,6 +2009,7 @@ main() {
     test_readme_minimax_cluster
     test_readme_glm_flash_cluster
     test_readme_qwen4_cluster
+    test_readme_qwen4_dflash2_cluster
     verify_cluster_args "qwen3.8-flash-next-nvfp4-cluster" \
         "$QWEN38_FLASH_NEXT_CLUSTER_TP" \
         "${QWEN38_FLASH_NEXT_CLUSTER_ARGS[@]}"

@@ -1,0 +1,119 @@
+# Recipe: Qwen4-35B-A3B-NVFP4 + DFlash2 drafter (four-node cluster, FP8 KV cache)
+#
+# Same RadixArk/Qwen4-35B-A3B-NVFP4 target and vllm-node-b12x-qwen4 image as
+# 4x-spark-cluster/qwen4-35b-a3b-nvfp4-fulton.yaml, with the RadixArk DFlash2
+# drafter (draft_slug below, staged at
+# /nas-1/models/qwen4/qwen4-35b-a3b-nvfp4-dflash2) replacing native MTP as the
+# speculation source. K=3, JDLondon's measured Spark winner (87-92 tok/s
+# greedy, ~2.2-2.4x no-spec, acceptance 3.06 greedy / 2.13 sampled, on this
+# exact target+drafter pair -- measured solo TP1).
+#
+# WHY A PATCH MOD (mods/qwen4-dflash2)
+# Stock vLLM rejects dflash for Qwen4 (allowlist mtp/ngram/ngram_gpu only) and
+# Qwen4ExpModel exposes no aux hidden states for the drafter. The mod adds the
+# allowlist entry and the EagleModelMixin block_input tap (adapted from
+# JDLondon7/qwen4-dflash-spark, MIT; upstream vllm#66787/#72364 will replace
+# it). RadixArk's drafter needs the block_input tap specifically: the HC
+# stream-mean capture loses ~30% acceptance. (The mod's ring-cap patch is a
+# no-op at K=3; the k7 sibling recipes need it.)
+#
+# WHY FP8 KV, NOT NVFP4
+# The NVFP4 QSA KV path needs mods/fix-cake-qsa-sm121 (sm_121a JIT); no one
+# has run dflash against NVFP4 KV (the drafter card's own SGLang eval warns
+# the draft fails CUDA-graph capture with FP4 KV). FP8 KV is the qwen4 image's
+# GB10-supported path (PR eugr#475). Consequence: served context is 262144,
+# not the MTP arm's 1048576.
+#
+# DRAFTER MOUNT: draft_slug makes run-recipe.py mount
+# <weights-root>/qwen4-35b-a3b-nvfp4-dflash2 at /drafter (ro) on every rank
+# and mods/fes-weights verifies it + shims FES_DRAFT_HUB_MODEL. The
+# --speculative-config model= below points at /drafter.
+#
+# ENGRAM: no --engram-config -- the vLLM default (cpu offload, ~19 GiB pinned
+# host RAM) is the fleet-proven setting (the MTP arm boots with it). The memory
+# knob if host RAM gets tight: --engram-config '{"disk_offload":true}'
+# (JDLondon's co-tenant choice). GPU-resident engram measured no gain at
+# +19 GiB -- do not use.
+#
+# UNVALIDATED multi-node dflash: JDLondon measured solo TP1 only. Boot the 2x
+# arm first; THIS arm's draft runs draft_tensor_parallel_size=4 against the
+# drafter's 2 KV heads (replication) -- if the draft fails to load at TP4,
+# pin draft_tensor_parallel_size: 2 in THIS file.
+#
+# mods/fix-mfu-metrics: mirrored from the boot-validated MTP arm (booted
+# 2026-12-04 with this exact entry despite the MTP recipe's stale "deliberately
+# absent" comment).
+# NOTE: NOT registered in infra/cluster-config/scripts/lib/spark-launch.sh's
+# --ray gate (no-Ray by construction, like every qwen4 recipe).
+
+recipe_version: "1"
+name: Qwen4-35B-A3B-NVFP4-DFlash2 (4x TP4)
+description: >
+  vLLM serving RadixArk/Qwen4-35B-A3B-NVFP4 with the RadixArk DFlash2
+  drafter (K=3, block verification, FP8 KV cache) on four DGX Sparks
+  (vllm-node-b12x-qwen4).
+
+model: RadixArk/Qwen4-35B-A3B-NVFP4
+draft_slug: qwen4-35b-a3b-nvfp4-dflash2
+draft_hub_model: RadixArk/Qwen4-35B-A3B-Dflash2
+container: vllm-node-b12x-qwen4
+
+build_args:
+  - --qwen4-derived
+
+cluster_only: true
+
+mods:
+  # Keep nameless tool-call items from aborting Responses SSE streams (vllm#70053).
+  - mods/fix-responses-tool-call-name
+  # dflash allowlist + block_input aux tap + QSA ring-cap fix (see mods/qwen4-dflash2/README.md).
+  - mods/qwen4-dflash2
+  - mods/fes-weights
+  - mods/fix-mfu-metrics
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 4
+  pipeline_parallel: 1
+  max_model_len: 262144
+  max_num_seqs: 16
+  max_num_batched_tokens: 8192
+  num_speculative_tokens: 3
+  gpu_memory_utilization: 0.76
+
+env:
+  FIX_MFU_METRICS: "1"
+  FIX_RESPONSES_TOOL_CALL_NAME: "1"
+  # Staged-checkpoint slug (recipes/README.md "FES-staged weights"); must equal
+  # the directory staged by cluster-config's model-weights chain on every rank.
+  FES_WEIGHTS_SLUG: "qwen4-35b-a3b-nvfp4"
+  NCCL_BUFFSIZE: "1048576"
+  NCCL_MAX_CTAS: "8"
+  SAFETENSORS_FAST_GPU: "1"
+  VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+
+# --trust-remote-code is required: the checkpoint ships custom tokenizer and
+# processor code rather than tokenizer.json. Draft KV stays the engine default;
+# if first boot shows draft-KV dtype trouble, add "kv_cache_dtype":"bfloat16"
+# to the speculative config (the k7 sibling carries it explicitly).
+command: |
+  vllm serve RadixArk/Qwen4-35B-A3B-NVFP4 \
+    --host {host} \
+    --port {port} \
+    --tensor-parallel-size {tensor_parallel} \
+    --pipeline-parallel-size {pipeline_parallel} \
+    --trust-remote-code \
+    --kv-cache-dtype fp8 \
+    --attention-config.indexer_kv_dtype fp8 \
+    --gpu-memory-utilization {gpu_memory_utilization} \
+    --max-model-len {max_model_len} \
+    --max-num-seqs {max_num_seqs} \
+    --max-num-batched-tokens {max_num_batched_tokens} \
+    --enable-chunked-prefill \
+    --enable-prefix-caching \
+    --disable-flashinfer-autotune \
+    --speculative-config '{{"method":"dflash","model":"/drafter","num_speculative_tokens":{num_speculative_tokens},"draft_tensor_parallel_size":{tensor_parallel},"rejection_sample_method":"block"}}' \
+    --reasoning-parser qwen4 \
+    --tool-call-parser qwen4 \
+    --enable-auto-tool-choice

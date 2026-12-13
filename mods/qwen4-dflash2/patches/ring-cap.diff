@@ -1,0 +1,22 @@
+--- a/models/qwen4_exp/common/qsa_indexer.py
++++ b/models/qwen4_exp/common/qsa_indexer.py
+@@ -902,10 +902,15 @@
+         # overwrite a committed key the next step needs to close the group.
+         span = self.compress_ratio + vllm_config.num_speculative_tokens
+         capacity = round_up(span, self.compress_ratio)
+-        assert self.cache_config.block_size % capacity == 0, (
+-            f"QSA ring capacity {capacity} must divide the attention block "
+-            f"size {self.cache_config.block_size}"
+-        )
++        # Speculative rows can widen the ring past a divisor of the
++        # engine-chosen block size (e.g. K=7: capacity 12 vs block 2240);
++        # grow in compress_ratio increments until it divides instead of
++        # aborting the boot.
++        while (
++            capacity < self.cache_config.block_size
++            and self.cache_config.block_size % capacity != 0
++        ):
++            capacity += self.compress_ratio
+         spec = AttentionSpec(
+             block_size=capacity,
+             num_kv_heads=1,

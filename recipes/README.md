@@ -143,6 +143,20 @@ because the checkpoint ships custom tokenizer Python instead of
 `tokenizer.json`. KV cache runs `nvfp4` with an `fp8` QSA indexer cache
 (`--attention-config.indexer_kv_dtype fp8`), guarded by `mods/fix-cake-qsa-sm121`.
 
+The DFlash2 speculative-decoding siblings swap the native MTP head for the
+staged RadixArk/Qwen4-35B-A3B-Dflash2 drafter (`draft_slug:
+qwen4-35b-a3b-nvfp4-dflash2`, mounted read-only at `/drafter`): K=3 in
+[qwen4-35b-a3b-nvfp4-2x-dflash2-fulton.yaml](qwen4-35b-a3b-nvfp4-2x-dflash2-fulton.yaml)
+/ [4x](4x-spark-cluster/qwen4-35b-a3b-nvfp4-dflash2-fulton.yaml), and the K=7
+"seth variant" of sethforprivacy's vllm#72364 configuration (bfloat16 draft KV)
+in [qwen4-35b-a3b-nvfp4-2x-dflash2-k7-fulton.yaml](qwen4-35b-a3b-nvfp4-2x-dflash2-k7-fulton.yaml)
+/ [4x](4x-spark-cluster/qwen4-35b-a3b-nvfp4-dflash2-k7-fulton.yaml). They run
+FP8 KV instead of NVFP4 (served context 262144, not 1048576) and carry
+`mods/qwen4-dflash2` -- the dflash allowlist entry, the `block_input` aux tap
+and the QSA ring-cap fix that this image's stock vLLM lacks. They reuse the
+MTP arms' `qwen4-35b-a3b-nvfp4` LiteLLM route. Multi-node dflash is
+unvalidated upstream; boot the 2x arm first.
+
 ## Optional image pins
 
 `image_id: sha256:<64 lowercase hex>` opts into image-content validation before

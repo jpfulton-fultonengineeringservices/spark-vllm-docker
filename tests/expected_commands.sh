@@ -122,3 +122,26 @@ QWEN4_FORBIDDEN=(
     "--load-format b12x"
     "--linear-backend b12x"
 )
+
+# DFlash2 drafter arms (K=3 and the K=7 "seth variant" twins): same image and
+# target as above, but FP8 KV instead of NVFP4 (the drafter is unproven
+# against NVFP4 KV), the dflash speculative config, and the staged drafter
+# mounted at /drafter. The K-specific spec keys are asserted per arm by
+# _check_qwen4_dflash2_topology in test_recipes.sh.
+QWEN4_DFLASH2_ARGS=(
+    "--kv-cache-dtype fp8"
+    "--attention-config.indexer_kv_dtype fp8"
+    "--trust-remote-code"
+    '"method":"dflash"'
+    "--reasoning-parser qwen4"
+    "--tool-call-parser qwen4"
+    "--enable-auto-tool-choice"
+)
+QWEN4_DFLASH2_FORBIDDEN=(
+    "--kv-cache-dtype nvfp4"
+    "--mamba-cache-mode"
+    "b12x-kcache"
+    "--enable-mfu-metrics"
+    "--load-format b12x"
+    "--linear-backend b12x"
+)
