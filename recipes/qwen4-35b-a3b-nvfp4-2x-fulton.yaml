@@ -66,7 +66,7 @@ mods:
   - mods/fix-responses-tool-call-name
   - mods/fix-cake-qsa-sm121
   - mods/fes-weights
-  - mods/fix-mfu-metrics
+  # - mods/fix-mfu-metrics
 
 defaults:
   port: 8000
@@ -80,7 +80,7 @@ defaults:
   gpu_memory_utilization: 0.76
 
 env:
-  FIX_MFU_METRICS: "1"
+  # FIX_MFU_METRICS: "1"
   FIX_RESPONSES_TOOL_CALL_NAME: "1"
   # Staged-checkpoint slug (recipes/README.md "FES-staged weights"). Without it
   # run-recipe.py resolves no slug, mods/fes-weights stays inert, and a direct
