@@ -50,11 +50,13 @@ weight-structure capture; small files are regenerable into the gitignored
 - Weight dtypes are mixed (experts-only NVFP4 W4A4 + FP8 PLE n-gram embedding;
   attention/MTP/vision BF16, per the recipe comment): F8_E4M3 30,848 / BF16 1,255 /
   F32 61,441 / U8 30,720 / I64 3.
-- Experts are **unfused**: 122,882 expert tensors (40 × 256 × ~12 packed parts),
-  carried by shards 6–10 alongside the per-layer attention/shared-expert/
-  hyper-connection tensors (the vision tower lands in shard 6 too). Shards 1–5
-  hold the PLE n-gram embedding parts only — all 128 `split_ngram_parts`
-  (27/27/27/27/20 tensors per shard).
+- Experts are **unfused**: 122,880 main-model expert tensors (40 × 256 × 12
+  packed parts) carried by shards 6–10, alongside the per-layer
+  attention/shared-expert/hyper-connection tensors (the vision tower lands in
+  shard 6 too). The script's `expert_tensor_total` of 122,882 additionally
+  counts the two fused MTP expert tensors in shard 11 (see MTP bullet).
+  Shards 1–5 hold the PLE n-gram embedding parts only — all 128
+  `split_ngram_parts` (27/27/27/27/20 tensors per shard).
 - `vision_config` declared (`qwen4_moe_vision`, depth 27, `out_hidden_size` 2048);
   text serving path unaffected.
 - n-gram indexer config: `heads_per_ngram` 8, `ngram_size` 3, `indexer_budget` 2048,
