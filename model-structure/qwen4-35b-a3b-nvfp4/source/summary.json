@@ -1,0 +1,71 @@
+{
+  "source": "/nas-1/models/qwen4/qwen4-35b-a3b-nvfp4",
+  "shard_count": 11,
+  "total_tensors": 124267,
+  "index_metadata": {
+    "total_size": 46861194748
+  },
+  "shards": {
+    "model-00001-of-00011.safetensors": {
+      "tensors": 27,
+      "bytes": 4320101152
+    },
+    "model-00002-of-00011.safetensors": {
+      "tensors": 27,
+      "bytes": 4320101160
+    },
+    "model-00003-of-00011.safetensors": {
+      "tensors": 27,
+      "bytes": 4320101160
+    },
+    "model-00004-of-00011.safetensors": {
+      "tensors": 27,
+      "bytes": 4320101168
+    },
+    "model-00005-of-00011.safetensors": {
+      "tensors": 20,
+      "bytes": 3200074952
+    },
+    "model-00006-of-00011.safetensors": {
+      "tensors": 17624,
+      "bytes": 5001858732
+    },
+    "model-00007-of-00011.safetensors": {
+      "tensors": 28646,
+      "bytes": 5003655704
+    },
+    "model-00008-of-00011.safetensors": {
+      "tensors": 28335,
+      "bytes": 4985053736
+    },
+    "model-00009-of-00011.safetensors": {
+      "tensors": 28299,
+      "bytes": 5003360472
+    },
+    "model-00010-of-00011.safetensors": {
+      "tensors": 21230,
+      "bytes": 4783456968
+    },
+    "model-00011-of-00011.safetensors": {
+      "tensors": 5,
+      "bytes": 1620050576
+    }
+  },
+  "dtype_counts": {
+    "F8_E4M3": 30848,
+    "BF16": 1255,
+    "F32": 61441,
+    "U8": 30720,
+    "I64": 3
+  },
+  "expert_shard_map": {
+    "model-00006-of-00011.safetensors": 17160,
+    "model-00007-of-00011.safetensors": 28448,
+    "model-00008-of-00011.safetensors": 28120,
+    "model-00009-of-00011.safetensors": 28096,
+    "model-00010-of-00011.safetensors": 21056,
+    "model-00011-of-00011.safetensors": 2
+  },
+  "expert_tensor_total": 122882,
+  "expert_layer_total": 40
+}

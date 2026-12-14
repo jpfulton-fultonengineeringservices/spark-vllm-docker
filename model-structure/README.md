@@ -12,6 +12,7 @@ embedded drafter — **no weights are ever copied**. Reads are safetensors-heade
 |---|---|---|
 | [`qwen3.8-flash-next/`](qwen3.8-flash-next/source/README.md) | `/nas-1/models/qwen3.8/qwen3.8-flash-next` | BF16 MoE base, 131 shards / 1658 tensors |
 | [`qwen3.8-27b-coder390-ethink-dflash2/`](qwen3.8-27b-coder390-ethink-dflash2/source/README.md) | `/nas-1/models/qwen3.8/qwen3.8-27b-coder390-ethink-dflash2` | BF16 dense + FP8 DFlash2 drafter, 3 shards / 1199 tensors |
+| [`qwen4-35b-a3b-nvfp4/`](qwen4-35b-a3b-nvfp4/source/README.md) | `/nas-1/models/qwen4/qwen4-35b-a3b-nvfp4` | NVFP4 MoE, hybrid attention, 1-layer native MTP, 11 shards / 124,267 tensors; sibling DFlash2 drafter captured as own artifact |
 
 ## Generator
 
@@ -46,7 +47,7 @@ Reads only safetensors headers (8-byte length + JSON); never materializes tensor
 
 ## `model-metadata/` is not committed
 
-Each `source/` also carries a gitignored `model-metadata/` directory holding a derived
+Each `source/` may also carry a gitignored `model-metadata/` directory holding a derived
 copy of the checkpoint's small text files (`config.json`, tokenizer/generation configs,
 `chat_template.jinja`, `SHA256SUMS`, README/LICENSE). It is LFS-tracked and unpushable to
 the public fork, so it stays untracked; the captures above are self-describing without it.
