@@ -280,19 +280,58 @@ def _log(msg: str):
         pass
 
 
+# Config file the mod's run.sh writes (in-container, full env, before launch)
+# so the worker can read capture config even when vLLM's spawned worker
+# processes do NOT inherit the recipe env (observed: the TP worker's environ
+# lacks QWEN4_CAPTURE_* entirely -- the hook would otherwise silently no-op).
+CONFIG_PATH = os.environ.get(
+    "QWEN4_CAPTURE_CONFIG",
+    "/workspace/mods/qwen4-live-capture/capture-config.json",
+)
+
+
+def _load_config() -> dict:
+    """Capture config: environment first, then the run.sh-written JSON file as
+    a fallback for keys the env does not provide (worker env-inheritance gap)."""
+    cfg = {
+        "out_root": os.environ.get("QWEN4_CAPTURE_DIR", "").strip(),
+        "layer_ids_env": os.environ.get("QWEN4_CAPTURE_LAYER_IDS", "").strip(),
+        "model_id": os.environ.get("FES_WEIGHTS_SLUG", ""),
+        "recipe": os.environ.get("QWEN4_CAPTURE_RECIPE", ""),
+        "image_id": os.environ.get("QWEN4_CAPTURE_IMAGE_ID", ""),
+    }
+    try:
+        if os.path.exists(CONFIG_PATH):
+            import json as _json
+            with open(CONFIG_PATH) as f:
+                file_cfg = _json.load(f)
+            for key in ("out_root", "layer_ids", "model_id", "recipe", "image_id"):
+                if not cfg.get(key) and file_cfg.get(key):
+                    cfg[key] = file_cfg[key]
+    except Exception:
+        pass
+    return cfg
+
+
 def build_writer_from_env() -> LiveCaptureWriter | None:
-    """Return a configured writer if QWEN4_CAPTURE_DIR is set, else None."""
-    out_root = os.environ.get("QWEN4_CAPTURE_DIR", "").strip()
+    """Return a configured writer if capture is enabled (env or config file),
+    else None. Env takes precedence; the run.sh-written config file is the
+    fallback for the worker-env-inheritance gap."""
+    cfg = _load_config()
+    out_root = cfg.get("out_root", "")
     if not out_root:
         return None
-    layer_env = os.environ.get("QWEN4_CAPTURE_LAYER_IDS", "").strip()
-    layer_ids = DEFAULT_LAYER_IDS
-    if layer_env:
-        layer_ids = tuple(int(x) for x in layer_env.split(",") if x.strip())
+    layer_src = cfg.get("layer_ids_env", "").strip()
+    if layer_src:
+        layer_ids = tuple(int(x) for x in layer_src.split(",") if x.strip())
+    elif cfg.get("layer_ids"):
+        layer_ids = tuple(int(x) for x in cfg["layer_ids"])
+    else:
+        layer_ids = DEFAULT_LAYER_IDS
     return LiveCaptureWriter(
         out_root=out_root,
         layer_ids=layer_ids,
-        model_id=os.environ.get("FES_WEIGHTS_SLUG", ""),
-        recipe=os.environ.get("QWEN4_CAPTURE_RECIPE", ""),
-        image_id=os.environ.get("QWEN4_CAPTURE_IMAGE_ID", ""),
+        model_id=cfg.get("model_id", ""),
+        recipe=cfg.get("recipe", ""),
+        image_id=cfg.get("image_id", ""),
     )

@@ -12,15 +12,32 @@
 +        # silent no-op here is the expensive-to-debug failure mode.
 +        self._live_capture = None
 +        import os as _os
-+        _cap_dir = _os.environ.get("QWEN4_CAPTURE_DIR", "").strip()
++        import json as _json
++        # Capture config: env first, then the run.sh-written config file as a
++        # fallback. vLLM's spawned TP workers do NOT inherit the recipe env
++        # (observed: the worker's environ lacks QWEN4_CAPTURE_* entirely), so a
++        # env-only gate would silently no-op in the worker. The mod's run.sh
++        # writes capture-config.json in-container (full env, before launch) so
++        # the worker can read it.
++        _cfg_path = _os.environ.get(
++            "QWEN4_CAPTURE_CONFIG",
++            "/workspace/mods/qwen4-live-capture/capture-config.json")
++        _file_cfg = {}
++        try:
++            if _os.path.exists(_cfg_path):
++                with open(_cfg_path) as _cf:
++                    _file_cfg = _json.load(_cf)
++        except Exception:
++            _file_cfg = {}
++        _cap_dir = _os.environ.get("QWEN4_CAPTURE_DIR", "").strip() or _file_cfg.get("out_root", "")
 +        if _cap_dir:
 +            try:
 +                import importlib.util as _ilu
 +                import pathlib as _pl
-+                _writer = _os.environ.get("QWEN4_CAPTURE_WRITER", "").strip()
++                _writer = _os.environ.get("QWEN4_CAPTURE_WRITER", "").strip() or _file_cfg.get("writer", "")
 +                if not _writer:
 +                    raise RuntimeError(
-+                        "QWEN4_CAPTURE_DIR set but QWEN4_CAPTURE_WRITER is unset")
++                        "capture enabled (env or config) but QWEN4_CAPTURE_WRITER unset")
 +                _cand = _pl.Path(_writer)
 +                if not _cand.exists():
 +                    raise RuntimeError(f"capture writer not found at {_writer}")
