@@ -111,18 +111,25 @@ mods:
 #     num_speculative_tokens 7     -- spec-decode K=7, keep (training-track item).
 #
 # WHICH VALUE IS DEPLOYED (determine per deploy):
-#   1. RECOMMENDED -- vary the recipe `name:` per variant (e.g. append "-b16k",
-#      "-s24") so the CCI preset/instance_id label changes. Then query the live
-#      preset label (PromQL/Alloy):
-#        vllm:num_requests_running{job="vllm-serve", preset=~"qwen4.*4x.*"}
-#      The `preset` (and `instance_id`) label carries the variant identity.
-#   2. LIVE ENGINE ARGS (ground truth, no label needed) -- read the deployed
-#      values straight off the running process on the lead node:
+#   NOTE: the recipe `name`/preset CANNOT be varied per experiment -- the
+#   placement system pins it byte-for-byte (CCI preset `recipe` strings must
+#   agree with the recipe slug; infra/cluster-config env.d/50-spark-vllm-docker.env
+#   + scripts/test-spark-recipe-slug.sh + the cluster-control-infra PRESET_CATALOG).
+#   A renamed recipe would silently fail placement matching. The VM
+#   preset/instance_id labels therefore carry only the recipe NAME and cannot
+#   distinguish value variants -- do NOT rely on labels for this experiment.
+#
+#   1. LIVE ENGINE ARGS (ground truth, primary) -- read the deployed values
+#      straight off the running process on the lead node:
 #        ssh gx10-node1 'docker exec vllm_node sh -c "tr \" \" \"\\n\" </proc/1/cmdline"' \
 #          | grep -A1 -E 'max-num-batched-tokens|max-num-seqs'
 #      (or: ps -eo args | grep vllm | tr ' ' '\n' | grep -A1 max-num-*)
-#   3. BOOT LOG -- the vllm boot line prints the resolved non-default args incl
-#      max_num_batched_tokens / max_num_seqs; grep `docker logs vllm_node`.
+#   2. BOOT LOG -- each deploy restarts vllm_node and the boot line prints the
+#      resolved non-default args incl max_num_batched_tokens / max_num_seqs;
+#      grep `docker logs vllm_node`.
+#   3. REDEPLOY TIMESTAMPS -- SpendLogs model_id churn marks each redeploy for
+#      correlation; pair a probe (1 or 2) with the churn timestamp to tie a
+#      measurement window to a specific variant.
 #
 # MEASURE PER VARIANT (after each deploy settles):
 #   - prompt throughput:  sum(rate(vllm:prompt_tokens_total{instance_id=~"..."}[5m]))
