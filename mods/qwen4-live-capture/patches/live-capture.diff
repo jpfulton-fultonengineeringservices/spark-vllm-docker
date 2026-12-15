@@ -1,0 +1,83 @@
+--- a/v1/worker/gpu/model_runner.py
++++ b/v1/worker/gpu/model_runner.py
+@@ -318,6 +318,25 @@
+         # Speculative decoding.
+         self.speculator = None
+         self.use_aux_hidden_state_outputs = False
++        # [qwen4-live-capture] Per-request live capture (env-gated; inert unless
++        # QWEN4_CAPTURE_DIR is set). Captures prompt tokens + aux hidden states
++        # + provenance per request to NAS. The writer module path comes from
++        # QWEN4_CAPTURE_WRITER (the recipe sets it to the mod-bundled copy).
++        self._live_capture = None
++        try:
++            import os as _os
++            if _os.environ.get("QWEN4_CAPTURE_DIR", "").strip():
++                import importlib.util as _ilu
++                import pathlib as _pl
++                _cand = _pl.Path(_os.environ["QWEN4_CAPTURE_WRITER"])
++                if _cand.exists():
++                    _spec = _ilu.spec_from_file_location("qwen4_live_capture", _cand)
++                    _mod = _ilu.module_from_spec(_spec)
++                    _spec.loader.exec_module(_mod)
++                    self._live_capture = _mod.build_writer_from_env()
++        except Exception:
++            self._live_capture = None
++
+         if self.speculative_config is not None:
+             if self.is_last_pp_rank:
+                 self.speculator = init_speculator(
+@@ -1331,6 +1350,10 @@
+                 num_computed_tokens=new_req_data.num_computed_tokens,
+                 max_tokens=sampling_params.max_tokens if sampling_params else 1,  # type: ignore[arg-type]
+             )
++            # [qwen4-live-capture] stash the prompt for this request.
++            if self._live_capture is not None:
++                self._live_capture.record_prompt(
++                    req_id, list(new_req_data.prefill_token_ids))
+             req_index = self.req_states.req_id_to_index[req_id]
+             if self.adaptive_verification is not None:
+                 self.adaptive_verification.add_request(req_index)
+@@ -2233,6 +2256,32 @@
+                 assert isinstance(model_output, torch.Tensor)
+                 hidden_states = model_output
+                 aux_hidden_states = None
++            # [qwen4-live-capture] attribute this step's aux hidden states to
++            # each scheduled request and accumulate. The batch token axis is
++            # laid out in sort_batch_req_ids order over num_scheduled_tokens;
++            # mirror that sort and cumsum the counts to slice per-req ranges.
++            # INTEGRITY GUARD: if the scheduled-token sum does not equal the
++            # aux hidden-state token axis (DP/cudagraph padding), the step is
++            # SKIPPED and counted -- never mis-sliced into the dataset.
++            if self._live_capture is not None and aux_hidden_states is not None:
++                try:
++                    _nstr = scheduler_output.num_scheduled_tokens
++                    _drafts = scheduler_output.scheduled_spec_decode_tokens
++                    _order = sort_batch_req_ids(_nstr, _drafts, self.decode_query_len)
++                    _counts = np.fromiter(
++                        (_nstr[r] for r in _order), dtype=np.int64, count=len(_order))
++                    _stacked = torch.stack(aux_hidden_states, dim=1)  # [T, taps, H]
++                    if int(_counts.sum()) != int(_stacked.shape[0]):
++                        self._live_capture.note_axis_mismatch(
++                            _order, int(_counts.sum()), int(_stacked.shape[0]))
++                    else:
++                        _start = 0
++                        for _rid, _n in zip(_order, _counts.tolist()):
++                            self._live_capture.add_step(
++                                _rid, _stacked[_start:_start + _n])
++                            _start += _n
++                except Exception as _e:
++                    self._live_capture.note_hook_error(_e)
+             output_intermediate_tensors = None
+         else:
+             assert isinstance(model_output, IntermediateTensors)
+@@ -2241,6 +2290,10 @@
+             output_intermediate_tensors = model_output
+ 
+         finished_req_ids = scheduler_output.finished_req_ids
++        # [qwen4-live-capture] flush completed requests to the async writer.
++        if self._live_capture is not None and finished_req_ids:
++            for _rid in finished_req_ids:
++                self._live_capture.finish(_rid)
+         # Propose no drafts (K=0) when no DP rank's scheduled requests can use them.
+         skip_drafts = (
+             dp_sync_state.skip_drafts
