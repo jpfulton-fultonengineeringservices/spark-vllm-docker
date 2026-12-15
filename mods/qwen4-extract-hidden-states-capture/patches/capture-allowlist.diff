@@ -4,11 +4,10 @@
              "mtp",
              "ngram",
              "ngram_gpu",
-             "dflash",
 +            "extract_hidden_states",
          }:
              raise NotImplementedError(
                  "Qwen4Exp speculative decoding supports only its native MTP "
--                "checkpoint, DFlash drafters and linear n-gram proposers"
-+                "checkpoint, DFlash drafters, linear n-gram proposers, and hidden-state capture"
+-                "checkpoint and linear n-gram proposers"
++                "checkpoint, linear n-gram proposers, and hidden-state capture"
              )
