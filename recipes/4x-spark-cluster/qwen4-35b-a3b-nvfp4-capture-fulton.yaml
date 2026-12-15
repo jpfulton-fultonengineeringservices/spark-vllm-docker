@@ -128,7 +128,8 @@ command: |
     --max-num-batched-tokens {max_num_batched_tokens} \
     --enable-chunked-prefill \
     --disable-flashinfer-autotune \
-    --speculative-config '{{"method":"extract_hidden_states","num_speculative_tokens":{num_speculative_tokens},"eagle_aux_hidden_state_layer_ids":{EAGLE_AUX_LAYER_IDS},"draft_sample_method":"greedy"}}' \
+    --hf-overrides '{{"eagle_aux_hidden_state_layer_ids":{EAGLE_AUX_LAYER_IDS}}}' \
+    --speculative-config '{{"method":"extract_hidden_states","num_speculative_tokens":{num_speculative_tokens},"draft_sample_method":"greedy"}}' \
     --reasoning-parser qwen4 \
     --tool-call-parser qwen4 \
     --enable-auto-tool-choice
