@@ -24,8 +24,15 @@
 +                _cand = _pl.Path(_writer)
 +                if not _cand.exists():
 +                    raise RuntimeError(f"capture writer not found at {_writer}")
++                import sys as _sys
 +                _spec = _ilu.spec_from_file_location("qwen4_live_capture", _cand)
 +                _mod = _ilu.module_from_spec(_spec)
++                # Register BEFORE exec_module: the writer's @dataclass resolves
++                # cls.__module__ via sys.modules.get(...).__dict__, which is None
++                # for an unregistered module -> AttributeError. (This is exactly
++                # the failure the live arm hit; a normal `import` registers the
++                # module, spec_from_file_location + exec_module does not.)
++                _sys.modules["qwen4_live_capture"] = _mod
 +                _spec.loader.exec_module(_mod)
 +                self._live_capture = _mod.build_writer_from_env()
 +                if self._live_capture is None:
