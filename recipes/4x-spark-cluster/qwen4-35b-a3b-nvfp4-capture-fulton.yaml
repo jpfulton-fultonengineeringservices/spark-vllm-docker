@@ -127,6 +127,12 @@ env:
   # it to docker args on every rank). Without the mount the writer's queue
   # fills and drops (counted, never blocks serving).
   QWEN4_CAPTURE_DIR: "/nas-1/models/qwen4/training-corpus"
+  # Path to the writer module inside the container. The mod is docker-cp'd to
+  # /workspace/mods/qwen4-live-capture, and the writer module is bundled INSIDE
+  # the mod dir so it travels with the docker cp. The model_runner hook reads
+  # this to locate the writer; WITHOUT it the hook fails loud ("QWEN4_CAPTURE_DIR
+  # set but QWEN4_CAPTURE_WRITER is unset") and capture is disabled.
+  QWEN4_CAPTURE_WRITER: "/workspace/mods/qwen4-live-capture/live_capture_writer.py"
   # Tapped layers for the writer's hidden-state tensors. MUST match the
   # extract_hidden_states tap (defaults: EAGLE_AUX_LAYER_IDS [39] -> the aux
   # tap is input-of-layer 40 / final contraction; here we capture the final
