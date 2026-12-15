@@ -84,6 +84,15 @@ class CaptureRecord:
     """One request's captured artifacts, assembled across engine steps."""
     req_id: str
     prompt_token_ids: list[int] = field(default_factory=list)
+    # Token IDs fed to the model AFTER the request's first scheduled step:
+    # the batch input_ids sliced with the same sort_batch_req_ids order/counts
+    # as the hidden states. First-step tokens are the prompt (already held in
+    # prompt_token_ids), so they are excluded here; the sequence
+    # prompt_token_ids + source_tokens reconstructs the full token stream the
+    # model consumed. Decode positions carry the PREVIOUS step's sampled
+    # tokens, so this list is the on-policy sampled-token sequence -- the
+    # corpus no longer depends on any gateway log for completion tokens.
+    source_tokens: list[int] = field(default_factory=list)
     # Per-step accumulated hidden-state slices, each [n_tokens_i, num_taps, H].
     state_slices: list = field(default_factory=list)
     model_id: str = ""
@@ -91,6 +100,7 @@ class CaptureRecord:
     image_id: str = ""
     started: float = field(default_factory=time.time)
     n_tokens_seen: int = 0
+    n_steps: int = 0
 
 
 class LiveCaptureWriter:
@@ -145,6 +155,28 @@ class LiveCaptureWriter:
             return
         rec.state_slices.append(states)
         rec.n_tokens_seen += int(states.shape[0])
+        rec.n_steps += 1
+
+    def n_steps_for(self, req_id: str) -> int:
+        """Number of engine steps accumulated for this request so far (0 if
+        unknown). The hook uses this to skip a request's FIRST step when
+        slicing input_ids: the first step's tokens are the prompt, already
+        captured via record_prompt."""
+        rec = self._pending.get(req_id)
+        return rec.n_steps if rec is not None else 0
+
+    def add_tokens(self, req_id: str, token_ids) -> None:
+        """Called per engine step AFTER the request's first step (first-step
+        tokens are the prompt, captured via record_prompt): append this
+        step's input_ids slice. Decode positions carry the previous step's
+        sampled tokens, so the accumulated sequence is the on-policy
+        sampled-token stream. Called only when the hidden-state axis guard
+        passed for the same step, so token and hidden-state axes stay
+        consistent by construction."""
+        rec = self._pending.get(req_id)
+        if rec is None:
+            return
+        rec.source_tokens.extend(int(t) for t in token_ids)
 
     def finish(self, req_id: str) -> None:
         """Called at finished_req_ids: enqueue the completed record."""
@@ -220,6 +252,22 @@ class LiveCaptureWriter:
             json.dump({"req_id": rec.req_id, "token_ids": rec.prompt_token_ids,
                        "n_tokens": len(rec.prompt_token_ids)}, f)
 
+        # Request content: post-prompt token stream (self-contained; no
+        # gateway-log dependency). source_tokens excludes the first step's
+        # tokens (= the prompt); prompt + source reconstructs the full
+        # consumed stream. len(source) is the number of tokens fed after the
+        # first step, i.e. hidden_states_total_tokens - prompt_tokens when
+        # every scheduled step contributed one hidden-state row.
+        comp_path = os.path.join(req_dir, "completion-tokens.json")
+        with open(comp_path, "w") as f:
+            json.dump({"req_id": rec.req_id,
+                       "token_ids": rec.source_tokens,
+                       "n_tokens": len(rec.source_tokens),
+                       "semantics": "input_ids fed to the model after the first scheduled step; "
+                                    "decode positions carry the previous step's sampled tokens "
+                                    "(on-policy). prompt-tokens.json + this file reconstruct the "
+                                    "full consumed token stream without any gateway log."}, f)
+
         provenance = {
             "req_id": rec.req_id,
             "captured_utc": datetime.now(timezone.utc).isoformat(),
@@ -236,11 +284,13 @@ class LiveCaptureWriter:
                 "num_taps": num_taps,
                 "hidden_states_total_tokens": rec.n_tokens_seen,
                 "prompt_tokens": len(rec.prompt_token_ids),
+                "post_prompt_tokens": len(rec.source_tokens),
+                "n_steps": rec.n_steps,
                 "dtype": str(full.dtype),
             },
             "artifacts": integrity,
             "nas_path": req_dir,
-            "note": "aux hidden states = target contracted block-input at tapped layers, on-policy under live serving config (K=7 dflash arm); join to prompt/completion via gateway request_id",
+            "note": "aux hidden states = target contracted block-input at tapped layers, on-policy under live serving config (K=7 dflash arm). Self-contained corpus: prompt-tokens.json + completion-tokens.json carry the full token stream engine-side; no gateway-log join required.",
         }
         prov_path = os.path.join(req_dir, "provenance.json")
         tmp = prov_path + ".tmp"

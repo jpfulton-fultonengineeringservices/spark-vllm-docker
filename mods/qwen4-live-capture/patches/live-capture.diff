@@ -74,7 +74,7 @@
              req_index = self.req_states.req_id_to_index[req_id]
              if self.adaptive_verification is not None:
                  self.adaptive_verification.add_request(req_index)
-@@ -2233,6 +2293,32 @@
+@@ -2233,6 +2293,49 @@
                  assert isinstance(model_output, torch.Tensor)
                  hidden_states = model_output
                  aux_hidden_states = None
@@ -101,13 +101,30 @@
 +                        for _rid, _n in zip(_order, _counts.tolist()):
 +                            self._live_capture.add_step(
 +                                _rid, _stacked[_start:_start + _n])
++                            # [qwen4-live-capture] self-contained token stream:
++                            # slice this step's input_ids with the SAME order
++                            # and counts (the axis guard above already passed,
++                            # so the token axis matches by construction).
++                            # Decode positions carry the PREVIOUS step's
++                            # sampled tokens. Skip each request's FIRST step:
++                            # those tokens are the prompt, already captured
++                            # via record_prompt -- re-capturing would
++                            # double-count. input_ids may be None on
++                            # multimodal/prompt-embeds arms; this text-only
++                            # arm always has them, and the None guard keeps
++                            # the hook honest on any arm.
++                            if (model_inputs["input_ids"] is not None
++                                    and self._live_capture.n_steps_for(_rid) > 1):
++                                self._live_capture.add_tokens(
++                                    _rid,
++                                    model_inputs["input_ids"][_start:_start + _n])
 +                            _start += _n
 +                except Exception as _e:
 +                    self._live_capture.note_hook_error(_e)
              output_intermediate_tensors = None
          else:
              assert isinstance(model_output, IntermediateTensors)
-@@ -2241,6 +2327,10 @@
+@@ -2241,6 +2344,10 @@
              output_intermediate_tensors = model_output
  
          finished_req_ids = scheduler_output.finished_req_ids
