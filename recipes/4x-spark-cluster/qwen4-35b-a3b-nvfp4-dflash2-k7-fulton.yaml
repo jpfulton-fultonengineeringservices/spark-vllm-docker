@@ -83,6 +83,56 @@ mods:
   - mods/fes-weights
   # - mods/fix-mfu-metrics
 
+# ============================================================================
+# EXPERIMENT: prefill-lever variation (serve-config catalog, PR #35 / record d234903a)
+#
+# This arm is PREFILL-DOMINATED (p50 prompt 126K tokens, completions avg 810).
+# The catalog identified two genuine levers; vary them across deploys to measure
+# the prefill bottleneck. Baseline (current deployed values) is noted per knob.
+#
+# VALUES TO VARY (edit the `defaults:` block below, then redeploy):
+#
+#   max_num_batched_tokens   BASELINE 8192  -- PRIMARY LEVER (prefill bottleneck)
+#       Candidates: 8192 (baseline), 16384, 32768. Larger = fewer prefill chunks
+#       per 126K-token prompt (8192 -> ~15 chunks; 16384 -> ~8; 32768 -> ~4).
+#       Watch: activation memory + TTFT + prompt throughput.
+#
+#   max_num_seqs             BASELINE 16    -- SECONDARY LEVER (binding at peak)
+#       Candidates: 16 (baseline), 24, 32. running peaks at 16 (= cap) with
+#       waiting up to 5 at peak. Watch: activation memory; more concurrent seqs
+#       on a prefill-bound box may not help until batched_tokens is raised too.
+#
+#   DO NOT VARY (catalog-blocked / correct-by-design):
+#     gpu_memory_utilization 0.76  -- BLOCKED as free win (unified-memory gate;
+#                                     KV peaks 24.3%, not the bottleneck).
+#     max_model_len 262144         -- over-window traffic served via
+#                                     VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 against the
+#                                     native 1048576 ceiling; not a truncation bug.
+#     num_speculative_tokens 7     -- spec-decode K=7, keep (training-track item).
+#
+# WHICH VALUE IS DEPLOYED (determine per deploy):
+#   1. RECOMMENDED -- vary the recipe `name:` per variant (e.g. append "-b16k",
+#      "-s24") so the CCI preset/instance_id label changes. Then query the live
+#      preset label (PromQL/Alloy):
+#        vllm:num_requests_running{job="vllm-serve", preset=~"qwen4.*4x.*"}
+#      The `preset` (and `instance_id`) label carries the variant identity.
+#   2. LIVE ENGINE ARGS (ground truth, no label needed) -- read the deployed
+#      values straight off the running process on the lead node:
+#        ssh gx10-node1 'docker exec vllm_node sh -c "tr \" \" \"\\n\" </proc/1/cmdline"' \
+#          | grep -A1 -E 'max-num-batched-tokens|max-num-seqs'
+#      (or: ps -eo args | grep vllm | tr ' ' '\n' | grep -A1 max-num-*)
+#   3. BOOT LOG -- the vllm boot line prints the resolved non-default args incl
+#      max_num_batched_tokens / max_num_seqs; grep `docker logs vllm_node`.
+#
+# MEASURE PER VARIANT (after each deploy settles):
+#   - prompt throughput:  sum(rate(vllm:prompt_tokens_total{instance_id=~"..."}[5m]))
+#   - TTFT:               vllm:time_to_first_token_seconds (bucket/quantile)
+#   - gen throughput:     sum(rate(vllm:generation_tokens_total{instance_id=~"..."}[5m]))
+#   - peak concurrency:   max_over_time(vllm:num_requests_running{...}[1h])
+#   - waiting:            vllm:num_requests_waiting{...}
+#   - KV headroom:        vllm:kv_cache_usage_perc{...}
+# ============================================================================
+
 defaults:
   port: 8000
   host: 0.0.0.0
