@@ -38,6 +38,17 @@ extractor:
 Reasoning and tool calls are recorded in the manifest counts so the exclusion
 is auditable, never silently dropped.
 
+ORIGIN CAVEAT (measured 2026-12-15)
+-----------------------------------
+agent_id / end_user / metadata.internal_call_origin are ALL EMPTY on qwen4
+placement traffic; a single `user` value; thousands of distinct session_ids.
+The gateway does not tag agent-originated calls, so harness traffic (including
+the operator's own agent sessions driving the experiment) cannot be filtered
+at extraction time -- it is carried per-record (user/end_user/agent_id/
+call_origin/litellm_call_id) and censused in the manifest so downstream
+curation can stratify by session_id. Do not read raw request counts as
+independent-user demand.
+
 PRIVACY
 -------
 Agentic traffic may contain personal / financial / home-automation content.
@@ -74,6 +85,9 @@ def run_sql(sql: str, psql_cmd: list[str]) -> str:
     proc = subprocess.run(psql_cmd, input=sql, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"psql failed (rc={proc.returncode}): {proc.stderr.strip()[:500]}")
+    if proc.stderr.strip():
+        # psql can exit 0 while reporting errors on stderr in some modes.
+        raise RuntimeError(f"psql reported errors: {proc.stderr.strip()[:500]}")
     return proc.stdout
 
 
@@ -81,10 +95,11 @@ def fetch_rows(model_filter: str, since: str, limit: int, psql_cmd: list[str]) -
     """Fetch prompt + completion + provenance rows as JSON (one object per line)."""
     # We build the row payload in SQL and let psql emit it as JSON, one object
     # per line, so Python only parses — no fragile text munging.
+    # NOTE: no COPY wrapper -- `COPY (SELECT ...) AS payload` is a syntax error;
+    # plain SELECT + json_agg returns the same single-line JSON via psql -t -A.
     sql = f"""
-    COPY (
-      SELECT json_agg(row_to_json(t)) AS payload FROM (
-        SELECT
+    SELECT json_agg(row_to_json(t)) AS payload FROM (
+      SELECT
           request_id,
           session_id,
           model_id,
@@ -92,9 +107,14 @@ def fetch_rows(model_filter: str, since: str, limit: int, psql_cmd: list[str]) -
           prompt_tokens,
           completion_tokens,
           status,
-          proxy_server_request::jsonb -> 'input'  AS input,
-          response::jsonb -> 'output'             AS output
-        FROM "LiteLLM_SpendLogs"
+          user,
+          end_user,
+          agent_id,
+          metadata -> 'internal_call_origin' AS call_origin,
+          metadata -> 'litellm_call_id'      AS litellm_call_id,
+        proxy_server_request::jsonb -> 'input'  AS input,
+        response::jsonb -> 'output'             AS output
+      FROM "LiteLLM_SpendLogs"
         WHERE model_id LIKE '%{model_filter}%'
           AND "startTime" > now() - interval '{since}'
           AND status = 'success'
@@ -102,8 +122,7 @@ def fetch_rows(model_filter: str, since: str, limit: int, psql_cmd: list[str]) -
           AND response IS NOT NULL
         ORDER BY "startTime" ASC
         LIMIT {limit}
-      ) t
-    ) AS payload;
+    ) t;
     """
     out = run_sql(sql, psql_cmd).strip()
     if not out or out == "":
@@ -213,6 +232,11 @@ def main() -> int:
             "start_time": str(row.get("startTime")),
             "prompt_tokens": row.get("prompt_tokens"),
             "completion_tokens": row.get("completion_tokens"),
+            "user": row.get("user"),
+            "end_user": row.get("end_user"),
+            "agent_id": row.get("agent_id"),
+            "call_origin": row.get("call_origin"),
+            "litellm_call_id": row.get("litellm_call_id"),
             "prompt": prompt_text,
             "completion": comp_text,
             "excluded_output_items": excluded,
@@ -252,7 +276,12 @@ def main() -> int:
         "excluded_tool_call_items": n_tool_total,
         "include_tool_calls": args.include_tool_calls,
         "corpus_file": os.path.basename(corpus_path),
-        "format": "JSONL: {request_id, session_id, model_id, start_time, prompt_tokens, completion_tokens, prompt, completion, excluded_output_items}",
+        "format": "JSONL: {request_id, session_id, model_id, start_time, prompt_tokens, completion_tokens, user, end_user, agent_id, call_origin, litellm_call_id, prompt, completion, excluded_output_items}",
+        "origin_census": {
+            "n_sessions": len({r.get("session_id") for r in records}),
+            "n_users": len({str(r.get("user")) for r in records}),
+            "note": "2026-12-15 measurement: agent_id/end_user/internal_call_origin all empty on qwen4 placement traffic; single user; sessions distinguish omp-agent harness calls (incl. this session's own requests) from human-driven ones but do NOT tag them. Do not read raw request counts as independent-user demand.",
+        },
         "privacy": "UNSCRUBBED agentic traffic; private NAS path; review before export/HF upload",
         "on_policy_note": "Route B direct-completion capture; completions are target-model output under serving config at capture time",
     }
