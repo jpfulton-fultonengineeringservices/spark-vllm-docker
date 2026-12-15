@@ -1,0 +1,129 @@
+# Recipe: Qwen4-35B-A3B-NVFP4 hidden-state CAPTURE placement (four-node cluster)
+#
+# DEDICATED CAPTURE ARM for speculator training (MTP finetune / DSpark / DFlash2).
+# This is NOT a serving arm and NOT a traffic arm. It runs the target with the
+# in-image `extract_hidden_states` capture method, which caches target aux hidden
+# states per request so they can be offloaded to NAS as training artifacts.
+#
+# WHY A SEPARATE PLACEMENT (do not run on the live K=7 arm)
+# ---------------------------------------------------------
+# `extract_hidden_states` forces num_speculative_tokens=1, greedy drafting, and
+# proposes_draft_tokens=False (v1/worker/gpu/spec_decode/extract_hidden_states.py).
+# Running it on the live K=7 DFlash2 traffic arm would break speculative decoding
+# and change serving behavior. Capture must run on its own placement so the
+# traffic/prefill-lever experiment is untouched.
+#
+# WHAT THIS ARM DOES
+# ------------------
+# - Target: RadixArk/Qwen4-35B-A3B-NVFP4 (same checkpoint as the serving arms).
+# - Spec method: extract_hidden_states (capture), tapped via
+#   eagle_aux_hidden_state_layer_ids. NO drafter mounted (draft_slug omitted);
+#   the native ExtractHiddenStatesModel (registry.py:681) is the 1-layer "draft"
+#   that reads the cached aux states.
+# - Mods: mods/qwen4-extract-hidden-states-capture admits the method to the
+#   Qwen4Exp allowlist (stock allows only {mtp,ngram,ngram_gpu,dflash}).
+# - Artifacts: hidden states land in the capture process memory (cache-only
+#   attention KV). Offload to NAS with provenance via
+#   scripts/training-capture/offload_hidden_states.py (companion corpus text via
+#   scripts/training-capture/extract_corpus.py from the gateway SpendLogs).
+#
+# TAPPED LAYERS (defaults; override per training run)
+# ---------------------------------------------------
+# MTP finetune needs only the final layer -> eagle_aux_hidden_state_layer_ids [39].
+# DSpark / DFlash2 need 3-4 layers -> e.g. [2,20,37] (eagle3 default) or the
+# DFlash2 set. Set EAGLE_AUX_LAYER_IDS below; the offload writer's --layer-ids
+# must match. Capture size per sample = num_tapped x seq_len x H(2048) x 2 B.
+#
+# MEMORY / CONTEXT
+# ----------------
+# Capture does not need the full 262144 context or K=7 throughput. Defaults here
+# are trimmed for capture (smaller batched tokens, no prefix caching to keep the
+# capture path clean). gpu_memory_utilization kept at 0.76 to match the fleet
+# unified-memory gate; the target weights dominate, KV is modest at k=1.
+#
+# PROVENANCE / NAS
+# ----------------
+# Offload writes to /nas-1/models/qwen4/training-corpus/hidden-states/<run-id>/
+# with provenance.json (model_id, recipe, image_id, tapped layer_ids, dtype,
+# num_tokens, sha256 per shard). The companion corpus manifest links hidden
+# states to on-policy prompt/completion text by request/session. See
+# scripts/training-capture/README.md.
+#
+# EXECUTION (operator): this arm is placed via the normal CCI/recipe path once
+# the capture mod + this recipe are merged. Boot it on a free 4-node cohort (or
+# 2-node with tensor_parallel:2), drive capture traffic (replay the corpus or
+# run representative prompts), then offload. Do NOT co-schedule with the live
+# prefill-lever experiment on the same nodes.
+
+recipe_version: "1"
+name: Qwen4-35B-A3B-NVFP4 hidden-state capture (4x TP4)
+description: >
+  Dedicated hidden-state CAPTURE placement for Qwen4-35B-A3B-NVFP4 speculator
+  training: target served with the extract_hidden_states capture method (k=1,
+  greedy, no drafter), aux hidden states offloaded to NAS with provenance. Not a
+  serving or traffic arm.
+
+model: RadixArk/Qwen4-35B-A3B-NVFP4
+container: vllm-node-b12x-qwen4
+
+build_args:
+  - --qwen4-derived
+
+cluster_only: true
+
+mods:
+  # Keep nameless tool-call items from aborting Responses SSE streams (vllm#70053).
+  - mods/fix-responses-tool-call-name
+  # Admit extract_hidden_states to the Qwen4Exp allowlist (one-line mod).
+  - mods/qwen4-extract-hidden-states-capture
+  # Staged-checkpoint weights + offline hub shim.
+  - mods/fes-weights
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 4
+  pipeline_parallel: 1
+  # Capture does not need the full serving context; keep a modest window.
+  max_model_len: 32768
+  max_num_seqs: 8
+  max_num_batched_tokens: 8192
+  # extract_hidden_states requires num_speculative_tokens=1 (capture, not draft).
+  num_speculative_tokens: 1
+  gpu_memory_utilization: 0.76
+
+env:
+  FIX_RESPONSES_TOOL_CALL_NAME: "1"
+  FES_WEIGHTS_SLUG: "qwen4-35b-a3b-nvfp4"
+  NCCL_BUFFSIZE: "1048576"
+  NCCL_MAX_CTAS: "8"
+  SAFETENSORS_FAST_GPU: "1"
+  VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+  # Tapped layers for aux hidden-state capture. MTP finetune: [39] (final layer).
+  # DSpark/DFlash2: e.g. [2,20,37]. MUST match offload_hidden_states.py --layer-ids.
+  EAGLE_AUX_LAYER_IDS: "[39]"
+
+# --trust-remote-code required: the checkpoint ships custom tokenizer/processor.
+# --speculative-config uses method=extract_hidden_states with the tapped layer
+# ids; NO draft model path (native ExtractHiddenStatesModel). greedy sampling is
+# required by the capture method. Prefix caching disabled to keep the capture
+# path clean (hidden states must correspond 1:1 to processed tokens).
+command: |
+  vllm serve RadixArk/Qwen4-35B-A3B-NVFP4 \
+    --host {host} \
+    --port {port} \
+    --tensor-parallel-size {tensor_parallel} \
+    --pipeline-parallel-size {pipeline_parallel} \
+    --trust-remote-code \
+    --kv-cache-dtype fp8 \
+    --attention-config.indexer_kv_dtype fp8 \
+    --gpu-memory-utilization {gpu_memory_utilization} \
+    --max-model-len {max_model_len} \
+    --max-num-seqs {max_num_seqs} \
+    --max-num-batched-tokens {max_num_batched_tokens} \
+    --enable-chunked-prefill \
+    --disable-flashinfer-autotune \
+    --speculative-config '{{"method":"extract_hidden_states","num_speculative_tokens":{num_speculative_tokens},"eagle_aux_hidden_state_layer_ids":{EAGLE_AUX_LAYER_IDS},"draft_sample_method":"greedy"}}' \
+    --reasoning-parser qwen4 \
+    --tool-call-parser qwen4 \
+    --enable-auto-tool-choice
