@@ -1,6 +1,6 @@
 --- a/v1/worker/gpu/model_runner.py
 +++ b/v1/worker/gpu/model_runner.py
-@@ -318,6 +318,25 @@
+@@ -318,6 +318,39 @@
          # Speculative decoding.
          self.speculator = None
          self.use_aux_hidden_state_outputs = False
@@ -8,25 +8,39 @@
 +        # QWEN4_CAPTURE_DIR is set). Captures prompt tokens + aux hidden states
 +        # + provenance per request to NAS. The writer module path comes from
 +        # QWEN4_CAPTURE_WRITER (the recipe sets it to the mod-bundled copy).
++        # FAIL LOUD when capture is enabled but the writer cannot load: a
++        # silent no-op here is the expensive-to-debug failure mode.
 +        self._live_capture = None
-+        try:
-+            import os as _os
-+            if _os.environ.get("QWEN4_CAPTURE_DIR", "").strip():
++        import os as _os
++        _cap_dir = _os.environ.get("QWEN4_CAPTURE_DIR", "").strip()
++        if _cap_dir:
++            try:
 +                import importlib.util as _ilu
 +                import pathlib as _pl
-+                _cand = _pl.Path(_os.environ["QWEN4_CAPTURE_WRITER"])
-+                if _cand.exists():
-+                    _spec = _ilu.spec_from_file_location("qwen4_live_capture", _cand)
-+                    _mod = _ilu.module_from_spec(_spec)
-+                    _spec.loader.exec_module(_mod)
-+                    self._live_capture = _mod.build_writer_from_env()
-+        except Exception:
-+            self._live_capture = None
++                _writer = _os.environ.get("QWEN4_CAPTURE_WRITER", "").strip()
++                if not _writer:
++                    raise RuntimeError(
++                        "QWEN4_CAPTURE_DIR set but QWEN4_CAPTURE_WRITER is unset")
++                _cand = _pl.Path(_writer)
++                if not _cand.exists():
++                    raise RuntimeError(f"capture writer not found at {_writer}")
++                _spec = _ilu.spec_from_file_location("qwen4_live_capture", _cand)
++                _mod = _ilu.module_from_spec(_spec)
++                _spec.loader.exec_module(_mod)
++                self._live_capture = _mod.build_writer_from_env()
++                if self._live_capture is None:
++                    raise RuntimeError("build_writer_from_env returned None")
++            except Exception as _e:
++                logger.warning(
++                    "[qwen4-live-capture] DISABLED -- capture was requested "
++                    "(QWEN4_CAPTURE_DIR=%s) but the writer failed to load: %r. "
++                    "Captured artifacts will NOT be produced.", _cap_dir, _e)
++                self._live_capture = None
 +
          if self.speculative_config is not None:
              if self.is_last_pp_rank:
                  self.speculator = init_speculator(
-@@ -1331,6 +1350,10 @@
+@@ -1331,6 +1364,10 @@
                  num_computed_tokens=new_req_data.num_computed_tokens,
                  max_tokens=sampling_params.max_tokens if sampling_params else 1,  # type: ignore[arg-type]
              )
@@ -37,7 +51,7 @@
              req_index = self.req_states.req_id_to_index[req_id]
              if self.adaptive_verification is not None:
                  self.adaptive_verification.add_request(req_index)
-@@ -2233,6 +2256,32 @@
+@@ -2233,6 +2270,32 @@
                  assert isinstance(model_output, torch.Tensor)
                  hidden_states = model_output
                  aux_hidden_states = None
@@ -70,7 +84,7 @@
              output_intermediate_tensors = None
          else:
              assert isinstance(model_output, IntermediateTensors)
-@@ -2241,6 +2290,10 @@
+@@ -2241,6 +2304,10 @@
              output_intermediate_tensors = model_output
  
          finished_req_ids = scheduler_output.finished_req_ids
