@@ -91,6 +91,14 @@ defaults:
   # extract_hidden_states requires num_speculative_tokens=1 (capture, not draft).
   num_speculative_tokens: 1
   gpu_memory_utilization: 0.76
+  # Tapped layers for aux hidden-state capture. This is a command-template
+  # placeholder ({EAGLE_AUX_LAYER_IDS} in the speculative-config below), so it
+  # MUST live in defaults: -- env: is container-side and does NOT feed the
+  # command template (run-recipe.py resolves only defaults: keys as placeholders;
+  # a missing one is a hard "Missing parameter in recipe command" boot failure).
+  # MTP finetune: [39] (final layer). DSpark/DFlash2: e.g. [2,20,37]. MUST match
+  # offload_hidden_states.py --layer-ids.
+  EAGLE_AUX_LAYER_IDS: "[39]"
 
 env:
   FIX_RESPONSES_TOOL_CALL_NAME: "1"
@@ -99,9 +107,6 @@ env:
   NCCL_MAX_CTAS: "8"
   SAFETENSORS_FAST_GPU: "1"
   VLLM_WORKER_MULTIPROC_METHOD: "spawn"
-  # Tapped layers for aux hidden-state capture. MTP finetune: [39] (final layer).
-  # DSpark/DFlash2: e.g. [2,20,37]. MUST match offload_hidden_states.py --layer-ids.
-  EAGLE_AUX_LAYER_IDS: "[39]"
 
 # --trust-remote-code required: the checkpoint ships custom tokenizer/processor.
 # --speculative-config uses method=extract_hidden_states with the tapped layer
