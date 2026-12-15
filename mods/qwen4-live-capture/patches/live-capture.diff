@@ -1,6 +1,6 @@
 --- a/v1/worker/gpu/model_runner.py
 +++ b/v1/worker/gpu/model_runner.py
-@@ -318,6 +318,39 @@
+@@ -318,6 +318,62 @@
          # Speculative decoding.
          self.speculator = None
          self.use_aux_hidden_state_outputs = False
@@ -60,11 +60,10 @@
 +                    "(QWEN4_CAPTURE_DIR=%s) but the writer failed to load: %r. "
 +                    "Captured artifacts will NOT be produced.", _cap_dir, _e)
 +                self._live_capture = None
-+
          if self.speculative_config is not None:
              if self.is_last_pp_rank:
                  self.speculator = init_speculator(
-@@ -1331,6 +1364,10 @@
+@@ -1331,6 +1387,10 @@
                  num_computed_tokens=new_req_data.num_computed_tokens,
                  max_tokens=sampling_params.max_tokens if sampling_params else 1,  # type: ignore[arg-type]
              )
@@ -75,7 +74,7 @@
              req_index = self.req_states.req_id_to_index[req_id]
              if self.adaptive_verification is not None:
                  self.adaptive_verification.add_request(req_index)
-@@ -2233,6 +2270,32 @@
+@@ -2233,6 +2293,32 @@
                  assert isinstance(model_output, torch.Tensor)
                  hidden_states = model_output
                  aux_hidden_states = None
@@ -108,7 +107,7 @@
              output_intermediate_tensors = None
          else:
              assert isinstance(model_output, IntermediateTensors)
-@@ -2241,6 +2304,10 @@
+@@ -2241,6 +2327,10 @@
              output_intermediate_tensors = model_output
  
          finished_req_ids = scheduler_output.finished_req_ids
