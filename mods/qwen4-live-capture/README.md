@@ -87,8 +87,11 @@ is mounted on every rank node before launching (it is on the GX10 fleet).
   replay-hash verify).
 - `patches/SHA256SUMS` / `replay.sha256` — byte pins.
 - `run.sh` — entry point.
-- The writer module lives at `scripts/training-capture/live_capture_writer.py`
-  in the fork repo; the recipe mounts/points `QWEN4_CAPTURE_WRITER` at it.
+- The writer module is bundled INSIDE this mod dir
+  (`mods/qwen4-live-capture/live_capture_writer.py`) so it travels with the
+  `docker cp` of the mod dir -- launch-cluster.sh copies only the mod dir, not
+  `scripts/`. The recipe points `QWEN4_CAPTURE_WRITER` at its container path
+  `/workspace/mods/qwen4-live-capture/live_capture_writer.py`.
 
 ## Apply
 
