@@ -84,8 +84,10 @@ defaults:
   host: 0.0.0.0
   tensor_parallel: 4
   pipeline_parallel: 1
-  # Capture does not need the full serving context; keep a modest window.
-  max_model_len: 32768
+  # Match the serving K=7 arm's context (262144). The capture arm serves the
+  # SAME live workload (avg ~60K-token prompts), so a truncated window cannot
+  # accept it -- 32768 was a wrong default for a live-traffic capture arm.
+  max_model_len: 262144
   max_num_seqs: 8
   max_num_batched_tokens: 8192
   # extract_hidden_states requires num_speculative_tokens=1 (capture, not draft).
