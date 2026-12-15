@@ -1,0 +1,132 @@
+# Recipe: Qwen4-35B-A3B-NVFP4 + DFlash2 K=7 with LIVE per-request capture
+# (four-node cluster, FP8 KV cache)
+#
+# CAPTURE VARIANT of 4x-spark-cluster/qwen4-35b-a3b-nvfp4-dflash2-k7-fulton.yaml.
+# Identical serving configuration (same target, drafter, K=7, TP=4, GMU 0.76,
+# 262144 context, FP8 KV) PLUS the mods/qwen4-live-capture mod, which persists
+# per-request prompt tokens + target aux hidden states + provenance to NAS for
+# speculator-training corpus collection. Serving behavior is UNCHANGED -- the
+# capture hooks are read-only on the engine's own bookkeeping and write
+# asynchronously.
+#
+# WHY CAPTURE ON THE LIVE ARM (not the extract_hidden_states capture recipe)
+# --------------------------------------------------------------------------
+# The training corpus must reflect the SERVING configuration's on-policy states.
+# The live K=7 arm already computes exactly these aux hidden states (the DFlash2
+# drafter consumes them every forward). mods/qwen4-live-capture persists them
+# per request with correct attribution, zero serving-behavior change. The
+# extract_hidden_states recipe is a separate offline-replay tool (k=1, plain-AR
+# regime), not this path.
+#
+# NAS MOUNT (required)
+# --------------------
+# /nas-1 is NOT mounted into the serving container by default. The writer needs
+# it. Set VLLM_SPARK_EXTRA_DOCKER_ARGS="-v /nas-1:/nas-1" at launch (or via the
+# cluster .env DOTENV_ passthrough) so launch-cluster.sh appends the mount to
+# docker args on EVERY rank. Verify /nas-1 is mounted on every rank node before
+# launching. Without the mount the writer's queue fills and drops (counted,
+# never blocks serving) -- capture silently produces nothing.
+#
+# ENV GATE
+# -----------
+# mods/qwen4-live-capture is inert unless QWEN4_CAPTURE_DIR is set. This recipe
+# sets it (plus QWEN4_CAPTURE_WRITER pointing at the bundled writer module, and
+# provenance env). To run the arm WITHOUT capture, unset QWEN4_CAPTURE_DIR.
+#
+# VOLUME (full capture, every request)
+# ------------------------------------
+# ~1.2 GB of hidden states per full-length request (~60K-token prompts x 5 taps
+# x 2048 x 2 B). At ~700 req/day/arm that is ~800 GB/day -- feasible on the 60 TB
+# NAS, but the writer is direct-to-NAS async (node1 "local" disk IS
+# /cluster-shared, ~89% full, no separate spool volume). The writer thread
+# detaches GPU<->I/O; a bounded queue + drop-counter backpressure keeps a slow
+# NAS from wedging the engine.
+#
+# mods/fix-responses-tool-call-name + mods/qwen4-dflash2 + mods/fes-weights are
+# identical to the serving arm (the dflash2 mod provides the aux_hidden_states
+# tap this capture reads). mods/qwen4-live-capture is additive.
+
+recipe_version: "1"
+name: Qwen4-35B-A3B-NVFP4-DFlash2 K=7 live-capture (4x TP4)
+description: >
+  vLLM serving RadixArk/Qwen4-35B-A3B-NVFP4 + RadixArk DFlash2 drafter (K=7,
+  block verification, bfloat16 draft KV, FP8 KV cache) on four DGX Spark nodes,
+  with per-request live capture of prompt tokens + target aux hidden states +
+  provenance to NAS for speculator-training corpus collection. Serving behavior
+  identical to the non-capture K=7 arm.
+
+model: RadixArk/Qwen4-35B-A3B-NVFP4
+draft_slug: qwen4-35b-a3b-nvfp4-dflash2
+draft_hub_model: RadixArk/Qwen4-35B-A3B-Dflash2
+container: vllm-node-b12x-qwen4
+
+build_args:
+  - --qwen4-derived
+
+cluster_only: true
+
+mods:
+  # Keep nameless tool-call items from aborting Responses SSE streams (vllm#70053).
+  - mods/fix-responses-tool-call-name
+  # QSA ring-cap for K=7 (same as the serving arm).
+  - mods/qwen4-dflash2
+  # Staged-checkpoint weights + offline hub shim + drafter mount.
+  - mods/fes-weights
+  # Per-request live capture (additive; inert unless QWEN4_CAPTURE_DIR set).
+  - mods/qwen4-live-capture
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  tensor_parallel: 4
+  pipeline_parallel: 1
+  max_model_len: 262144
+  max_num_seqs: 16
+  max_num_batched_tokens: 16384
+  num_speculative_tokens: 7
+  gpu_memory_utilization: 0.76
+
+env:
+  FIX_RESPONSES_TOOL_CALL_NAME: "1"
+  FES_WEIGHTS_SLUG: "qwen4-35b-a3b-nvfp4"
+  NCCL_BUFFSIZE: "1048576"
+  NCCL_MAX_CTAS: "8"
+  SAFETENSORS_FAST_GPU: "1"
+  VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+  # --- live capture gate ---
+  # NAS root for captured artifacts. Override per deployment if the NAS layout
+  # differs. The writer creates live/<date>/<req_id>/ under this.
+  QWEN4_CAPTURE_DIR: "/nas-1/models/qwen4/training-corpus"
+  # Writer module path inside the container. The mod is docker-copied to
+  # /workspace/mods/qwen4-live-capture; the writer module is bundled alongside
+  # the fork's scripts/training-capture. Adjust if the checkout layout differs.
+  QWEN4_CAPTURE_WRITER: "/workspace/mods/qwen4-live-capture/live_capture_writer.py"
+  # Provenance feeders (optional but recommended).
+  QWEN4_CAPTURE_RECIPE: "4x-spark-cluster/qwen4-35b-a3b-nvfp4-dflash2-k7-capture-fulton"
+  # Tapped layers: dflash target_layer_ids [19,23,27,31,35] + 1 (input-of-L).
+  # Must match the served drafter's target_layer_ids semantics.
+  QWEN4_CAPTURE_LAYER_IDS: "20,24,28,32,36"
+
+# --trust-remote-code required: the checkpoint ships custom tokenizer/processor.
+# Identical serving flags to the non-capture K=7 arm; capture adds nothing to
+# the vllm command (it is engine-internal + env-gated).
+command: |
+  vllm serve RadixArk/Qwen4-35B-A3B-NVFP4 \
+    --host {host} \
+    --port {port} \
+    --tensor-parallel-size {tensor_parallel} \
+    --pipeline-parallel-size {pipeline_parallel} \
+    --trust-remote-code \
+    --kv-cache-dtype fp8 \
+    --attention-config.indexer_kv_dtype fp8 \
+    --gpu-memory-utilization {gpu_memory_utilization} \
+    --max-model-len {max_model_len} \
+    --max-num-seqs {max_num_seqs} \
+    --max-num-batched-tokens {max_num_batched_tokens} \
+    --enable-chunked-prefill \
+    --enable-prefix-caching \
+    --disable-flashinfer-autotune \
+    --speculative-config '{{"method":"dflash","model":"/drafter","num_speculative_tokens":{num_speculative_tokens},"draft_tensor_parallel_size":{tensor_parallel},"kv_cache_dtype":"bfloat16","rejection_sample_method":"block"}}' \
+    --reasoning-parser qwen4 \
+    --tool-call-parser qwen4 \
+    --enable-auto-tool-choice
