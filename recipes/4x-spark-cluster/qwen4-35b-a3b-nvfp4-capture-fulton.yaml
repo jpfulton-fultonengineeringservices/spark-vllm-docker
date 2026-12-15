@@ -76,6 +76,12 @@ mods:
   - mods/fix-responses-tool-call-name
   # Admit extract_hidden_states to the Qwen4Exp allowlist (one-line mod).
   - mods/qwen4-extract-hidden-states-capture
+  # Per-request live capture writer: persists prompt tokens + aux hidden states
+  # + provenance to NAS during serving. Env-gated (inert unless QWEN4_CAPTURE_DIR
+  # set, which this recipe's env: block supplies). Hooks the model_runner
+  # post-forward aux_hidden_states -- method-agnostic, so it captures the same
+  # states the extract_hidden_states method produces.
+  - mods/qwen4-live-capture
   # Staged-checkpoint weights + offline hub shim.
   - mods/fes-weights
 
@@ -114,6 +120,20 @@ env:
   NCCL_MAX_CTAS: "8"
   SAFETENSORS_FAST_GPU: "1"
   VLLM_WORKER_MULTIPROC_METHOD: "spawn"
+  # --- live capture writer (mods/qwen4-live-capture) ---
+  # NAS root for captured artifacts; the writer creates live/<date>/<req_id>/
+  # under it. /nas-1 must be mounted into the container at launch via
+  # VLLM_SPARK_EXTRA_DOCKER_ARGS="-v /nas-1:/nas-1" (launch-cluster.sh appends
+  # it to docker args on every rank). Without the mount the writer's queue
+  # fills and drops (counted, never blocks serving).
+  QWEN4_CAPTURE_DIR: "/nas-1/models/qwen4/training-corpus"
+  # Tapped layers for the writer's hidden-state tensors. MUST match the
+  # extract_hidden_states tap (defaults: EAGLE_AUX_LAYER_IDS [39] -> the aux
+  # tap is input-of-layer 40 / final contraction; here we capture the final
+  # layer's contracted state). Keep in sync with EAGLE_AUX_LAYER_IDS above.
+  QWEN4_CAPTURE_LAYER_IDS: "39"
+  # Provenance feeders (model_id comes from FES_WEIGHTS_SLUG).
+  QWEN4_CAPTURE_RECIPE: "4x-spark-cluster/qwen4-35b-a3b-nvfp4-capture-fulton"
 
 # --trust-remote-code required: the checkpoint ships custom tokenizer/processor.
 # --speculative-config uses method=extract_hidden_states with the tapped layer
