@@ -118,6 +118,10 @@ mods:
 #   A renamed recipe would silently fail placement matching. The VM
 #   preset/instance_id labels therefore carry only the recipe NAME and cannot
 #   distinguish value variants -- do NOT rely on labels for this experiment.
+#   SAFETY: varying the `defaults:` values alone under the fixed name IS
+#   placement-safe -- the preset/slug/route contract keys on the name, not the
+#   values, so hand-editing max_num_batched_tokens / max_num_seqs across deploys
+#   is exactly the intended (and safe) use of this scaffold.
 #
 #   1. LIVE ENGINE ARGS (ground truth, primary) -- read the deployed values
 #      straight off the running process on the lead node:
