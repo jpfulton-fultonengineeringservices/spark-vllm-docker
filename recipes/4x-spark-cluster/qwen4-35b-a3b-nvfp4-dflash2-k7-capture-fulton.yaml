@@ -98,8 +98,9 @@ env:
   # differs. The writer creates live/<date>/<req_id>/ under this.
   QWEN4_CAPTURE_DIR: "/nas-1/models/qwen4/training-corpus"
   # Writer module path inside the container. The mod is docker-copied to
-  # /workspace/mods/qwen4-live-capture; the writer module is bundled alongside
-  # the fork's scripts/training-capture. Adjust if the checkout layout differs.
+  # /workspace/mods/qwen4-live-capture, and the writer module is bundled INSIDE
+  # the mod dir (mods/qwen4-live-capture/live_capture_writer.py) so it travels
+  # with the docker cp -- launch-cluster.sh copies only the mod dir, not scripts/.
   QWEN4_CAPTURE_WRITER: "/workspace/mods/qwen4-live-capture/live_capture_writer.py"
   # Provenance feeders (optional but recommended).
   QWEN4_CAPTURE_RECIPE: "4x-spark-cluster/qwen4-35b-a3b-nvfp4-dflash2-k7-capture-fulton"
