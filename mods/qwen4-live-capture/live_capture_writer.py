@@ -95,6 +95,15 @@ class CaptureRecord:
     source_tokens: list[int] = field(default_factory=list)
     # Per-step accumulated hidden-state slices, each [n_tokens_i, num_taps, H].
     state_slices: list = field(default_factory=list)
+    # Prefix-cache offset: number of prompt tokens already computed (served from
+    # the prefix cache) when this request was admitted, i.e. NewRequestData.
+    # num_computed_tokens. On a cache hit this is > 0, so the scheduler skips
+    # those prompt tokens and the hidden-state tensor covers only the uncached
+    # suffix + decode. Recording it makes the hidden-state-to-prompt alignment
+    # explicit: hidden row j <-> prompt_token_ids[num_computed_tokens + j] for
+    # the suffix, then completion tokens. Free insurance; also derivable as
+    # prompt + completion - hidden when absent.
+    num_computed_tokens: int = 0
     model_id: str = ""
     recipe: str = ""
     image_id: str = ""
@@ -148,14 +157,17 @@ class LiveCaptureWriter:
 
     # -- engine-facing API (called from the model_runner hook) --------------
 
-    def record_prompt(self, req_id: str, prompt_token_ids: list[int]) -> None:
-        """Called at add_requests: stash the prompt for later flush."""
+    def record_prompt(self, req_id: str, prompt_token_ids: list[int],
+                      num_computed_tokens: int = 0) -> None:
+        """Called at add_requests: stash the prompt (and the prefix-cache
+        offset) for later flush."""
         rec = self._pending.get(req_id)
         if rec is None:
             rec = CaptureRecord(req_id=req_id, model_id=self.model_id,
                                 recipe=self.recipe, image_id=self.image_id)
             self._pending[req_id] = rec
         rec.prompt_token_ids = list(prompt_token_ids)
+        rec.num_computed_tokens = int(num_computed_tokens)
 
     def add_step(self, req_id: str, states) -> None:
         """Called per engine step for each scheduled req: append this step's
@@ -305,11 +317,17 @@ class LiveCaptureWriter:
                 "prompt_tokens": len(rec.prompt_token_ids),
                 "post_prompt_tokens": len(rec.source_tokens),
                 "n_steps": rec.n_steps,
+                # Prefix-cache offset at admission: hidden row j aligns to
+                # prompt_token_ids[num_computed_tokens + j] for the uncached
+                # suffix, then completion tokens. 0 == no cache hit. Also
+                # derivable as prompt_tokens + post_prompt_tokens -
+                # hidden_states_total_tokens when this field is absent.
+                "num_computed_tokens": rec.num_computed_tokens,
                 "dtype": str(full.dtype),
             },
             "artifacts": integrity,
             "nas_path": req_dir,
-            "note": "aux hidden states = target contracted block-input at tapped layers, on-policy under live serving config (K=7 dflash arm). Self-contained corpus: prompt-tokens.json + completion-tokens.json carry the full token stream engine-side; no gateway-log join required.",
+            "note": "aux hidden states = target contracted block-input at tapped layers, on-policy under live serving config (K=7 dflash arm). Self-contained corpus: prompt-tokens.json + completion-tokens.json carry the full token stream engine-side; no gateway-log join required. num_computed_tokens is the prefix-cache offset; align hidden row j to prompt_token_ids[num_computed_tokens + j] for the suffix.",
         }
         prov_path = os.path.join(req_dir, "provenance.json")
         tmp = prov_path + ".tmp"

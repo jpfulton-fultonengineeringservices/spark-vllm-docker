@@ -67,18 +67,22 @@
          if self.speculative_config is not None:
              if self.is_last_pp_rank:
                  self.speculator = init_speculator(
-@@ -1331,6 +1391,10 @@
+@@ -1331,6 +1391,14 @@
                  num_computed_tokens=new_req_data.num_computed_tokens,
                  max_tokens=sampling_params.max_tokens if sampling_params else 1,  # type: ignore[arg-type]
              )
-+            # [qwen4-live-capture] stash the prompt for this request.
++            # [qwen4-live-capture] stash the prompt + prefix-cache offset for
++            # this request. num_computed_tokens is the count of prompt tokens
++            # already served from the prefix cache at admission; recording it
++            # makes hidden-state-to-prompt alignment explicit on cache hits.
 +            if self._live_capture is not None:
 +                self._live_capture.record_prompt(
-+                    req_id, list(new_req_data.prefill_token_ids))
++                    req_id, list(new_req_data.prefill_token_ids),
++                    new_req_data.num_computed_tokens)
              req_index = self.req_states.req_id_to_index[req_id]
              if self.adaptive_verification is not None:
                  self.adaptive_verification.add_request(req_index)
-@@ -2233,6 +2297,49 @@
+@@ -2233,6 +2301,49 @@
                  assert isinstance(model_output, torch.Tensor)
                  hidden_states = model_output
                  aux_hidden_states = None
@@ -128,7 +132,7 @@
              output_intermediate_tensors = None
          else:
              assert isinstance(model_output, IntermediateTensors)
-@@ -2241,6 +2348,10 @@
+@@ -2241,6 +2352,10 @@
              output_intermediate_tensors = model_output
  
          finished_req_ids = scheduler_output.finished_req_ids
