@@ -1,6 +1,6 @@
 --- a/v1/worker/gpu/model_runner.py
 +++ b/v1/worker/gpu/model_runner.py
-@@ -318,6 +318,62 @@
+@@ -318,6 +318,66 @@
          # Speculative decoding.
          self.speculator = None
          self.use_aux_hidden_state_outputs = False
@@ -51,7 +51,11 @@
 +                # module, spec_from_file_location + exec_module does not.)
 +                _sys.modules["qwen4_live_capture"] = _mod
 +                _spec.loader.exec_module(_mod)
-+                self._live_capture = _mod.build_writer_from_env()
++                # RANK GATE: pass the global distributed rank so only rank 0
++                # writes (TP-replicated aux states are identical across ranks;
++                # multiple writers on the same req_dir race on tmp paths).
++                self._live_capture = _mod.build_writer_from_env(
++                    getattr(self.parallel_config, "rank", 0))
 +                if self._live_capture is None:
 +                    raise RuntimeError("build_writer_from_env returned None")
 +            except Exception as _e:
@@ -63,7 +67,7 @@
          if self.speculative_config is not None:
              if self.is_last_pp_rank:
                  self.speculator = init_speculator(
-@@ -1331,6 +1387,10 @@
+@@ -1331,6 +1391,10 @@
                  num_computed_tokens=new_req_data.num_computed_tokens,
                  max_tokens=sampling_params.max_tokens if sampling_params else 1,  # type: ignore[arg-type]
              )
@@ -74,7 +78,7 @@
              req_index = self.req_states.req_id_to_index[req_id]
              if self.adaptive_verification is not None:
                  self.adaptive_verification.add_request(req_index)
-@@ -2233,6 +2293,49 @@
+@@ -2233,6 +2297,49 @@
                  assert isinstance(model_output, torch.Tensor)
                  hidden_states = model_output
                  aux_hidden_states = None
@@ -124,7 +128,7 @@
              output_intermediate_tensors = None
          else:
              assert isinstance(model_output, IntermediateTensors)
-@@ -2241,6 +2344,10 @@
+@@ -2241,6 +2348,10 @@
              output_intermediate_tensors = model_output
  
          finished_req_ids = scheduler_output.finished_req_ids

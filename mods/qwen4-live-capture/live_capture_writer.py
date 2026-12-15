@@ -114,12 +114,22 @@ class LiveCaptureWriter:
         recipe: str = "",
         image_id: str = "",
         queue_maxsize: int = 64,
+        rank: int = 0,
     ):
         self.out_root = out_root
         self.layer_ids = layer_ids
         self.model_id = model_id
         self.recipe = recipe
         self.image_id = image_id
+        # RANK GATE: every TP/DP rank runs its own writer instance, but the aux
+        # hidden states are TP-replicated (identical across ranks by all-reduce
+        # construction). If all ranks write the SAME req_dir, the fixed tmp
+        # names race across NFS clients: one rank's os.replace consumes the tmp
+        # another rank is about to rename -> ENOENT ("capture write failed").
+        # Only global rank 0 writes; the others accumulate in memory and drop
+        # at finish. Zero data loss (content would be identical anyway).
+        self.rank = rank
+        self.is_writer = (rank == 0)
         self._q: queue.Queue = queue.Queue(maxsize=queue_maxsize)
         self._stop = threading.Event()
         self.dropped = 0
@@ -182,6 +192,10 @@ class LiveCaptureWriter:
         """Called at finished_req_ids: enqueue the completed record."""
         rec = self._pending.pop(req_id, None)
         if rec is None or not rec.state_slices:
+            return
+        if not self.is_writer:
+            # Non-rank-0 writer: TP-replicated content is identical to rank 0's.
+            # Do NOT enqueue -> no NAS write -> no tmp-path race across ranks.
             return
         try:
             self._q.put_nowait(rec)
@@ -368,10 +382,11 @@ def _load_config() -> dict:
     return cfg
 
 
-def build_writer_from_env() -> LiveCaptureWriter | None:
+def build_writer_from_env(rank: int = 0) -> LiveCaptureWriter | None:
     """Return a configured writer if capture is enabled (env or config file),
     else None. Env takes precedence; the run.sh-written config file is the
-    fallback for the worker-env-inheritance gap."""
+    fallback for the worker-env-inheritance gap. `rank` is the global
+    distributed rank; only rank 0 actually writes (see LiveCaptureWriter)."""
     cfg = _load_config()
     out_root = cfg.get("out_root", "")
     if not out_root:
@@ -389,4 +404,5 @@ def build_writer_from_env() -> LiveCaptureWriter | None:
         model_id=cfg.get("model_id", ""),
         recipe=cfg.get("recipe", ""),
         image_id=cfg.get("image_id", ""),
+        rank=rank,
     )
