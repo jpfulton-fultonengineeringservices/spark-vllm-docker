@@ -259,7 +259,11 @@ class LiveCaptureWriter:
         # first step, i.e. hidden_states_total_tokens - prompt_tokens when
         # every scheduled step contributed one hidden-state row.
         comp_path = os.path.join(req_dir, "completion-tokens.json")
-        with open(comp_path, "w") as f:
+        # Atomic tmp+rename: all 4 TP ranks run their own writer instance and
+        # write the SAME req_dir concurrently; a plain open("w") can interleave
+        # across NFS clients. Same guarantee provenance.json already has.
+        comp_tmp = comp_path + ".tmp"
+        with open(comp_tmp, "w") as f:
             json.dump({"req_id": rec.req_id,
                        "token_ids": rec.source_tokens,
                        "n_tokens": len(rec.source_tokens),
@@ -267,6 +271,7 @@ class LiveCaptureWriter:
                                     "decode positions carry the previous step's sampled tokens "
                                     "(on-policy). prompt-tokens.json + this file reconstruct the "
                                     "full consumed token stream without any gateway log."}, f)
+        os.replace(comp_tmp, comp_path)
 
         provenance = {
             "req_id": rec.req_id,
