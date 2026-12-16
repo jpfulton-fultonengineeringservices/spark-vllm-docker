@@ -112,7 +112,7 @@ defaults:
   # GB10; 0.85 reduces that headroom. This arm is a dedicated capture placement,
   # so the co-residency cost is acceptable; revisit if it shares nodes with a
   # traffic arm.
-  gpu_memory_utilization: 0.82
+  gpu_memory_utilization: 0.84
   # Tapped layers for aux hidden-state capture. This is a command-template
   # placeholder ({EAGLE_AUX_LAYER_IDS} in the speculative-config below), so it
   # MUST live in defaults: -- env: is container-side and does NOT feed the
