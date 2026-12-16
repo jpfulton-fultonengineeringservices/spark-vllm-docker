@@ -103,7 +103,16 @@ defaults:
   max_num_batched_tokens: 8192
   # extract_hidden_states requires num_speculative_tokens=1 (capture, not draft).
   num_speculative_tokens: 1
-  gpu_memory_utilization: 0.76
+  # Bumped 0.76 -> 0.85 to fit the native-max KV admission. At 0.76 the budget
+  # yielded 73.39 GiB KV, but serving one request at max_model_len 1048576 needs
+  # 80.73 GiB (engine-stated feasible max ~952000 at 0.76) -> admission failed.
+  # 0.85 fits 1048576 with margin while PRESERVING the native-max regime-match
+  # (operator decision; do NOT lower max_model_len). Tradeoff: the recipe's prior
+  # 0.76 matched the fleet unified-memory gate for co-residency on the shared
+  # GB10; 0.85 reduces that headroom. This arm is a dedicated capture placement,
+  # so the co-residency cost is acceptable; revisit if it shares nodes with a
+  # traffic arm.
+  gpu_memory_utilization: 0.85
   # Tapped layers for aux hidden-state capture. This is a command-template
   # placeholder ({EAGLE_AUX_LAYER_IDS} in the speculative-config below), so it
   # MUST live in defaults: -- env: is container-side and does NOT feed the
