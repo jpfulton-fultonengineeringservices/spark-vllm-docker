@@ -109,9 +109,28 @@ defaults:
   # MUST live in defaults: -- env: is container-side and does NOT feed the
   # command template (run-recipe.py resolves only defaults: keys as placeholders;
   # a missing one is a hard "Missing parameter in recipe command" boot failure).
-  # MTP finetune: [39] (final layer). DSpark/DFlash2: e.g. [2,20,37]. MUST match
-  # offload_hidden_states.py --layer-ids.
-  EAGLE_AUX_LAYER_IDS: "[39]"
+  #
+  # MULTI-TAP CAPTURE (superset; select at train time). Capturing ALL candidate
+  # tap points and selecting the informative subset in a pre-training analysis
+  # phase (reports/qwen4-drafter-tap-evaluation.md §4) is cheaper than recapture
+  # because the operator accepts post-processing. This is the OUTPUT framing:
+  # eagle_aux id N reads the contracted block-INPUT of decoder layer N (= output
+  # of layer N-1); id 40 (= num_hidden_layers) appends sample_hidden_states, the
+  # final-contraction distillation target. The set below is the 10 full-attention
+  # layers {3,7,11,15,19,23,27,31,35,39} expressed as their OUTPUT ids
+  # {4,8,12,16,20,24,28,32,36,40}. It is consistent with the served DFlash2
+  # convention (served dflash output-of-L [19,23,27,31,35] = eagle_aux input-of-L
+  # {20,24,28,32,36}), so the served taps are a SUBSET of this capture set.
+  #
+  # CONSTRAINTS: (1) MUST equal env QWEN4_CAPTURE_LAYER_IDS below (the writer
+  # emits one safetensors per id; a mismatch silently mislabels tensors).
+  # (2) MUST match the trainer's --target-layer-ids at finetune (numeric
+  # identity; speculators consumes payload columns positionally). (3) The DFlash2
+  # fc width is tap-count-coupled (fc = Linear(num_taps*2048, 2048)), so a count
+  # != 5 is a FRESH-WEIGHTS PRETRAIN, not a same-count retarget of the served
+  # fc [2048,10240]. (4) Disk: 10 taps x 4096 B/row x 100M-row target = ~4.1 TB
+  # on /nas-1 (60 TB) -- operator-approved.
+  EAGLE_AUX_LAYER_IDS: "[4,8,12,16,20,24,28,32,36,40]"
 
 env:
   FIX_RESPONSES_TOOL_CALL_NAME: "1"
@@ -133,11 +152,15 @@ env:
   # this to locate the writer; WITHOUT it the hook fails loud ("QWEN4_CAPTURE_DIR
   # set but QWEN4_CAPTURE_WRITER is unset") and capture is disabled.
   QWEN4_CAPTURE_WRITER: "/workspace/mods/qwen4-live-capture/live_capture_writer.py"
-  # Tapped layers for the writer's hidden-state tensors. MUST match the
-  # extract_hidden_states tap (defaults: EAGLE_AUX_LAYER_IDS [39] -> the aux
-  # tap is input-of-layer 40 / final contraction; here we capture the final
-  # layer's contracted state). Keep in sync with EAGLE_AUX_LAYER_IDS above.
-  QWEN4_CAPTURE_LAYER_IDS: "39"
+  # Tapped layers for the writer's hidden-state tensors. MUST EXACTLY match
+  # defaults EAGLE_AUX_LAYER_IDS above (the writer emits one safetensors per id
+  # in this list, slicing the stacked [T, num_taps, H] tensor; a mismatch
+  # silently mislabels which layer each tensor came from). MULTI-TAP superset
+  # {4,8,12,16,20,24,28,32,36,40} = outputs of the 10 full-attention layers
+  # {3,7,11,15,19,23,27,31,35,39}; id 40 = sample_hidden_states (final
+  # contraction / distillation target). The pre-training analysis phase selects
+  # the informative subset at train time (reports/qwen4-drafter-tap-evaluation.md).
+  QWEN4_CAPTURE_LAYER_IDS: "4,8,12,16,20,24,28,32,36,40"
   # Provenance feeders (model_id comes from FES_WEIGHTS_SLUG).
   QWEN4_CAPTURE_RECIPE: "4x-spark-cluster/qwen4-35b-a3b-nvfp4-capture-fulton"
 
