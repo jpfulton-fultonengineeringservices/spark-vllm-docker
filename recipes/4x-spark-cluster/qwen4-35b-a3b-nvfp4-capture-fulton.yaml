@@ -97,9 +97,9 @@ defaults:
   # VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 as an intermediate; training at native max
   # means the captured KV/prefix-cache behavior matches how the trained model
   # will actually serve).
-  max_model_len: 1048576
+  max_model_len: 262144
   # Match the serving K=7 arm's concurrency (operator: max 16 seq).
-  max_num_seqs: 10
+  max_num_seqs: 16
   max_num_batched_tokens: 8192
   # extract_hidden_states requires num_speculative_tokens=1 (capture, not draft).
   num_speculative_tokens: 1
@@ -112,7 +112,7 @@ defaults:
   # GB10; 0.85 reduces that headroom. This arm is a dedicated capture placement,
   # so the co-residency cost is acceptable; revisit if it shares nodes with a
   # traffic arm.
-  gpu_memory_utilization: 0.84
+  gpu_memory_utilization: 0.8
   # Tapped layers for aux hidden-state capture. This is a command-template
   # placeholder ({EAGLE_AUX_LAYER_IDS} in the speculative-config below), so it
   # MUST live in defaults: -- env: is container-side and does NOT feed the
