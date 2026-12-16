@@ -74,9 +74,11 @@ from datetime import datetime, timezone
 import numpy as np
 
 # Default tapped layers: dflash target_layer_ids [19,23,27,31,35] + 1 (the aux
-# tap is input-of-L; dflash ids are capture-after output-of-L). Override via
-# QWEN4_CAPTURE_LAYER_IDS (comma-separated) to match a different drafter config.
-DEFAULT_LAYER_IDS = (20, 24, 8, 32, 36)
+# tap is input-of-L; dflash ids are capture-after output-of-L) -> {20,24,28,32,36}.
+# Override via QWEN4_CAPTURE_LAYER_IDS (comma-separated) to match a different
+# drafter config. (The recipe always sets QWEN4_CAPTURE_LAYER_IDS, so this
+# default is a fallback only; it previously had a typo 8 where 28 belongs.)
+DEFAULT_LAYER_IDS = (20, 24, 28, 32, 36)
 
 
 @dataclass
