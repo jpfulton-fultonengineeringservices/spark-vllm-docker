@@ -27,7 +27,7 @@ defaults:
   tensor_parallel: 4
   pipeline_parallel: 1
   block_size: 256
-  gpu_memory_utilization: 0.87
+  gpu_memory_utilization: 0.84
   max_model_len: auto
   max_num_seqs: 2
   max_num_batched_tokens: 4096
