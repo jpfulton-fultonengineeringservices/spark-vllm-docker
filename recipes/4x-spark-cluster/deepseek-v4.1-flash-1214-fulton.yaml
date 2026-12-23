@@ -47,7 +47,7 @@ command: |
   b12x-kcache exec vllm serve nvidia/DeepSeek-V4.1-Flash-1214-NVFP4 \
       --host {host} \
       --port {port} \
-      --dtype bfloat16 \
+      --dtype auto \
       --tensor-parallel-size {tensor_parallel} \
       --load-format b12x \
       --block-size {block_size} \
