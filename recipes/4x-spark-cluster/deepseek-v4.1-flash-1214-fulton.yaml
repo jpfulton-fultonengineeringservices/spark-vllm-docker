@@ -15,7 +15,7 @@ cluster_only: true
 mods:
   # Keep nameless tool-call items from aborting Responses SSE streams (vllm#70053).
   # - mods/fix-responses-tool-call-name
-  # - mods/fes-weights
+  - mods/fes-weights
   - mods/b12x-kernel-cache
   # - mods/mooncake-worker
   # - mods/mooncake-store-l2
