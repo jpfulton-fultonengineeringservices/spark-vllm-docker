@@ -918,6 +918,7 @@ class FesRecipeCatalogTests(unittest.TestCase):
             "mimo-v2.6-flash-rl-nvfp4-4x": "mimo-v2.6-flash-nvfp4",
             "qwen3-vl-30b-a3b-solo": "qwen3-vl-30b-a3b-instruct-abliterated",
             "4x-spark-cluster/deepseek-v4.1-flash-fulton": "deepseek-v4.1-flash-1017",
+            "4x-spark-cluster/deepseek-v4.1-flash-1214-fulton": "deepseek-v4.1-flash-1214-nvfp4-nvidia",
             "4x-spark-cluster/minimax-m2.5-fulton": "minimax-m2.5",
             "4x-spark-cluster/qwen3.5-397b-a17B-fp8-fulton": "qwen3.5-397b-a17b-fp8",
         }
