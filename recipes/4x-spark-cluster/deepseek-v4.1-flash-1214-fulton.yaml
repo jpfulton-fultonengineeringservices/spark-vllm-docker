@@ -25,6 +25,7 @@ defaults:
   port: 8000
   host: 0.0.0.0
   tensor_parallel: 4
+  pipeline_parallel: 1
   block_size: 256
   gpu_memory_utilization: 0.87
   max_model_len: auto
@@ -34,7 +35,7 @@ defaults:
 
 env:
   FIX_RESPONSES_TOOL_CALL_NAME: "1"
-  FES_WEIGHTS_SLUG: "deepseek-v4.1-flash-1214-nvfp4-nvidia"
+  FES_WEIGHTS_SLUG: "deepseek-v4.1-flash-1214"
   VLLM_ENABLE_ROCE_ALLREDUCE: "1"
   VLLM_ROCE_ALLREDUCE_MAX_SIZE: "2MB"
   B12X_COMPILE_WORKERS: "4"
@@ -44,11 +45,12 @@ env:
   VLLM_MXFP8_LM_HEAD: "1"
 
 command: |
-  b12x-kcache exec vllm serve nvidia/DeepSeek-V4.1-Flash-1214-NVFP4 \
+  b12x-kcache exec vllm serve nvidia/DeepSeek-V4.1-Flash-1214 \
       --host {host} \
       --port {port} \
-      --dtype auto \
+      --dtype bfloat16 \
       --tensor-parallel-size {tensor_parallel} \
+      --pipeline-parallel-size {pipeline_parallel} \
       --load-format b12x \
       --block-size {block_size} \
       --enable-prefix-caching \
