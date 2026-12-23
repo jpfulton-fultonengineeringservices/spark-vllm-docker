@@ -4,7 +4,7 @@ recipe_version: "1"
 name: DeepSeek-V4.1-Flash-1214-NVFP4 (TP=4)
 description: DeepSeek V4.1 Flash 1214 (nvidia NVFP4 MIXED_PRECISION experts) on four DGX Sparks with B12X and DSpark speculative decoding
 
-model: nvidia/DeepSeek-V4.1-Flash-1214-NVFP4
+model: nvidia/DeepSeek-V4.1-Flash-1214
 container: vllm-node-b12x
 
 build_args:
@@ -35,7 +35,7 @@ defaults:
 
 env:
   # FIX_RESPONSES_TOOL_CALL_NAME: "1"
-  # FES_WEIGHTS_SLUG: "deepseek-v4.1-flash-1214"
+  FES_WEIGHTS_SLUG: "deepseek-v4.1-flash-1214"
   VLLM_ENABLE_ROCE_ALLREDUCE: "1"
   VLLM_ROCE_ALLREDUCE_MAX_SIZE: "2MB"
   B12X_COMPILE_WORKERS: "4"
